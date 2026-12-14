@@ -10,7 +10,8 @@ from typing import BinaryIO
 from . import EmendatorError
 from .languages import Language
 
-MAX_BYTES = 1200
+# Bound the initial read and each snapshot recheck independently of token limits.
+MAX_SOURCE_BYTES = 1024 * 1024
 WINDOWS = os.name == "nt"
 BINARY_FLAG = getattr(os, "O_BINARY", 0)
 
@@ -26,11 +27,9 @@ def _read(path: Path) -> tuple[bytes, os.stat_result]:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise EmendatorError(f"Expected a regular file: {path}")
-        data = stream.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise EmendatorError(
-            f"File too large for this prototype (maximum {MAX_BYTES} bytes)."
-        )
+        data = stream.read(MAX_SOURCE_BYTES + 1)
+    if len(data) > MAX_SOURCE_BYTES:
+        raise EmendatorError("Source file exceeds the 1 MiB read limit.")
     return data, info
 
 
