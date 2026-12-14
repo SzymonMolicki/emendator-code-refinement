@@ -145,7 +145,6 @@ class CliTests(unittest.TestCase):
         Path("huge.py").write_text("#" * 1201)
         Path("secret.txt").write_text(SOURCE)
         Path("folder.py").mkdir()
-        Path("link.py").symlink_to(self.path)
         Path("broken.py").write_bytes(b"# coding: utf-8\n\xff")
         Path("mixed.py").write_bytes(b"answer=42\r\nprint(answer)\n")
         for path in [
@@ -155,7 +154,6 @@ class CliTests(unittest.TestCase):
             "huge.py",
             "secret.txt",
             "folder.py",
-            "link.py",
             "missing.py",
             "broken.py",
             "mixed.py",
@@ -163,6 +161,18 @@ class CliTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.invoke(path=path, success=False)
                 self.http.assert_not_called()
+        self.assert_untouched()
+
+    def test_symlink_never_reaches_ollama(self):
+        link = Path("link.py")
+        try:
+            link.symlink_to(self.path)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows did not grant permission to create symlinks.")
+            raise
+        self.invoke(path=link, success=False)
+        self.http.assert_not_called()
         self.assert_untouched()
 
     def test_invalid_endpoint_and_missing_env(self):
@@ -247,7 +257,7 @@ class CliTests(unittest.TestCase):
                 self.assertFalse(self.backup.exists())
         self.invoke(PLAN, {"code": original.replace(SOURCE, EDIT)}, APPROVE)
 
-    def test_encoding_newlines_and_permissions(self):
+    def test_encoding_and_crlf(self):
         for codec in ["latin-1", "utf-8-sig"]:
             with self.subTest(codec=codec):
                 header = "# coding: latin-1\n" if codec == "latin-1" else ""
@@ -255,7 +265,6 @@ class CliTests(unittest.TestCase):
                 path = Path(f"{codec}.py").absolute()
                 original = (header + SOURCE).replace("\n", "\r\n").encode(codec)
                 path.write_bytes(original)
-                path.chmod(0o751)
                 self.invoke(PLAN, {"code": header + EDIT}, APPROVE, path=path)
                 backup = path.with_stem(codec + "_backup")
                 self.assertEqual(backup.read_bytes(), original)
@@ -263,8 +272,37 @@ class CliTests(unittest.TestCase):
                     path.read_bytes(),
                     (header + EDIT).replace("\n", "\r\n").encode(codec),
                 )
-                for file in [path, backup]:
-                    self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o751)
+
+    def test_permissions_on_source_and_backup(self):
+        if os.name == "posix":
+            self.path.chmod(0o751)
+        expected = stat.S_IMODE(self.path.stat().st_mode)
+        self.invoke(PLAN, {"code": EDIT}, APPROVE)
+        for path in (self.path, self.backup):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), expected)
+
+    def test_windows_write_without_descriptor_chmod(self):
+        with (
+            patch.object(files, "WINDOWS", True),
+            patch.object(os, "fchmod", None, create=True),
+            patch.object(os, "chmod", wraps=os.chmod) as chmod,
+        ):
+            self.invoke(PLAN, {"code": EDIT}, APPROVE)
+        chmod.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), EDIT.encode())
+        self.assertEqual(self.backup.read_bytes(), SOURCE.encode())
+        for path in (self.path, self.backup):
+            self.assertTrue(path.stat().st_mode & stat.S_IWRITE)
+
+    def test_windows_read_only_source_allows_no_change_but_blocks_replacement(self):
+        self.addCleanup(self.path.chmod, stat.S_IREAD | stat.S_IWRITE)
+        self.path.chmod(stat.S_IREAD)
+        with patch.object(files, "WINDOWS", True):
+            self.assertIn("No changes", self.invoke(PLAN, {"code": SOURCE}))
+            err = self.invoke(PLAN, {"code": EDIT}, APPROVE, success=False)
+        self.assertIn("read-only", err)
+        self.assertFalse(self.path.stat().st_mode & stat.S_IWRITE)
+        self.assert_untouched()
 
     def test_javascript_rules_and_interface(self):
         path = Path("sample.mjs")

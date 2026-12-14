@@ -11,6 +11,8 @@ from . import EmendatorError
 from .languages import Language
 
 MAX_BYTES = 1200
+WINDOWS = os.name == "nt"
+BINARY_FLAG = getattr(os, "O_BINARY", 0)
 
 
 def _read(path: Path) -> tuple[bytes, os.stat_result]:
@@ -18,7 +20,8 @@ def _read(path: Path) -> tuple[bytes, os.stat_result]:
         raise EmendatorError(
             f"Expected a regular file, not a symlink or directory: {path}"
         )
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | BINARY_FLAG
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
@@ -35,7 +38,8 @@ def _write(stream: BinaryIO, data: bytes, mode: int) -> None:
     if stream.write(data) != len(data):
         raise OSError("Incomplete write")
     stream.flush()
-    os.fchmod(stream.fileno(), mode)
+    if not WINDOWS:
+        os.chmod(stream.fileno(), mode)
     os.fsync(stream.fileno())
 
 
@@ -95,6 +99,9 @@ class Snapshot:
             self._check_current()
             return None
 
+        if WINDOWS and not (self.info.st_mode & stat.S_IWRITE):
+            raise EmendatorError(f"Cannot replace a read-only file: {self.path}")
+
         backup = self.path.with_stem(self.path.stem + "_backup")
         mode = stat.S_IMODE(self.info.st_mode)
         staged = None
@@ -106,7 +113,8 @@ class Snapshot:
                 _write(stream, result, mode)
             self._check_current()
             try:
-                fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | BINARY_FLAG
+                fd = os.open(backup, flags, 0o600)
             except FileExistsError as exc:
                 raise EmendatorError(
                     f"Backup already exists. Move it before retrying: {backup}"
