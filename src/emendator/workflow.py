@@ -4,7 +4,7 @@ from functools import partial
 from pathlib import Path
 
 from . import EmendatorError
-from .diagnostics import Diagnostics
+from .diagnostics import Diagnostics, count_changes
 from .files import Snapshot
 from .languages import for_path
 from .ollama import chat, load_settings
@@ -14,17 +14,17 @@ TEXT = {"type": "string"}
 DIRECTIVE = {"type": "string", "maxLength": 240}
 
 
-def refine(path: Path, diagnostics: Diagnostics) -> Path | None: #I was here
+def refine(path: Path, diagnostics: Diagnostics) -> Path | None:
     language = for_path(path)
     original = Snapshot.load(path, language)
     signature = language.signature(original.source)
-    ask = partial(chat, load_settings(), language.instructions(), diagnostics) #and here
+    ask = partial(chat, load_settings(), language.instructions(), diagnostics)
     context = {"language": language.name, "source": original.source}
     if settings := language.project_rules(path):
         context["project_settings"] = settings
 
     plan = ask(
-        "plan", #added
+        "plan",
         LLAMA,
         "You direct Qwen. Write one short English instruction, without examples. "
         "First identify unclear local variables and propose better names. "
@@ -35,12 +35,12 @@ def refine(path: Path, diagnostics: Diagnostics) -> Path | None: #I was here
     )
     if not plan["instructions"].strip():
         raise EmendatorError("Llama returned an empty plan.")
-    diagnostics.mark("ok") #and here I was as well
+    diagnostics.mark("ok", plan["instructions"])
 
     assignment = {**context, **plan}
     for attempt in range(2):
         edit = ask(
-            f"edit {attempt + 1}", #added
+            f"edit {attempt + 1}",
             QWEN,
             "Apply Llama's instructions and any review feedback to the source. "
             "Return the entire file in the code field, without Markdown or explanation. "
@@ -54,13 +54,15 @@ def refine(path: Path, diagnostics: Diagnostics) -> Path | None: #I was here
             raise EmendatorError("Qwen returned an empty file.")
         candidate, result = original.render(candidate, language)
         if result == original.raw:
-            diagnostics.mark("no change") #Oh look, I here
+            diagnostics.mark("no change")
             return original.commit(result)
+        changes = count_changes(original.source, candidate)
+        diagnostics.mark("check failed", changes)
         if language.signature(candidate) != signature:
             raise EmendatorError(
                 "Edit rejected. Check signatures, parameter use, missing code or comments."
             )
-        diagnostics.mark("check passed") #I'm everywhere
+        diagnostics.mark("check passed", changes)
 
         review = ask(
             f"review {attempt + 1}",
@@ -75,7 +77,7 @@ def refine(path: Path, diagnostics: Diagnostics) -> Path | None: #I was here
                 "feedback": DIRECTIVE,
             },
         )
-        diagnostics.mark(review["decision"]) #I claim this land ~ John Diagnostics 15.12.2026
+        diagnostics.mark(review["decision"], review["feedback"])
         if review["decision"] == "approve":
             return original.commit(result)
         if review["decision"] == "reject":
