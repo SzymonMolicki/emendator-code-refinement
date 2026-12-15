@@ -1,8 +1,18 @@
+"""Collect every model call of one run and print a table at the end."""
+
+from difflib import unified_diff
 from typing import TextIO
 
 from .call import Call
 
-TITLES = ("Step", "Model", "Time", "Speed", "Read", "Write", "Context", "Result")
+TITLES = ("Step", "Model", "Time", "Loading", "Speed", "Read", "Write", "Context", "Result")
+
+def count_changes(before: str, after: str) -> str:
+    diff = unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=0)
+    lines = list(diff)[2:] #frist two are headers
+    added = sum(line.startswith("+") for line in lines)
+    removed = sum(line.startswith("-") for line in lines)
+    return f"lines added: {added}, removed: {removed}"
 
 #hi it's me, this is where I live
 class Diagnostics:
@@ -14,8 +24,9 @@ class Diagnostics:
         self.calls.append(call)
         return call
 
-    def mark(self, result: str) -> None:
+    def mark(self, result: str, note: str = "") -> None:
         self.calls[-1].result = result
+        self.calls[-1].note = note
 
     def show(self, stream: TextIO) -> None:
         #if model called, print me
@@ -32,3 +43,6 @@ class Diagnostics:
         print(
             f"Total: {total:.1f} s, {loading:.1f} s of it loading models", file=stream
         )
+        for call in self.calls:
+            if call.note:
+                print(f"- {call.step}: {ascii(call.note)[1:-1]}", file=stream)

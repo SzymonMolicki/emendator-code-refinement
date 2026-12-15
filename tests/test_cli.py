@@ -491,11 +491,10 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.path.read_text(), SOURCE)
         self.assertEqual(self.backup.read_text(), SOURCE)
 
-#Diagnostics autonomus testing grounds begin here
-
     def steps(self, output):
-        table = output.partition("Diagnostics")[2].splitlines()[2:-1]
-        return [(row[:8].strip(), row.split("  ")[-1].strip()) for row in table]
+        table = output.partition("Diagnostics")[2].partition("\nTotal:")[0]
+        rows = table.splitlines()[2:]
+        return [(row[:8].strip(), row.split("  ")[-1].strip()) for row in rows]
 
     def test_diagnostics_show_every_step_and_its_result(self):
         final = EDIT.replace("result", "item_total")
@@ -514,13 +513,21 @@ class CliTests(unittest.TestCase):
         )
         self.assertIn("60 tok/s", out)
         self.assertIn("Total: 4.0 s", out)
+        self.assertIn("- plan: Simplify the loop.\n", out)
+        self.assertIn("- edit 1: lines added: 2, removed: 4\n", out)
+        self.assertIn("- review 1: Use a more descriptive name.\n", out)
+        self.assertNotIn("- review 2", out)
 
     def test_diagnostics_show_the_step_that_failed(self):
         cut_off = response({"code": EDIT}, done_reason="length", eval_count=9000)
         for replies, last in [
             ([PLAN, cut_off], ("edit 1", "failed")),
             ([PLAN, TimeoutError("timed out")], ("edit 1", "failed")),
-            ([PLAN, {"code": EDIT.replace("total(", "other(")}], ("edit 1", "failed")),
+            (
+                [PLAN, {"code": EDIT.replace("total(", "other(")}],
+                ("edit 1", "check failed"),
+            ),
+            ([PLAN, {"code": "def total(:"}], ("edit 1", "check failed")),
             (
                 [PLAN, {"code": EDIT}, {"decision": "reject", "feedback": ""}],
                 ("review 1", "reject"),
@@ -531,5 +538,3 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(self.steps(err)[-1], last)
                 self.assert_untouched()
         self.assertNotIn("Diagnostics", self.invoke(path="missing.py", success=False))
-        
-#Diagnostics autonomus testing grounds end here
