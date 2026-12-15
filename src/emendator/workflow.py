@@ -6,10 +6,9 @@ from pathlib import Path
 from . import EmendatorError
 from .files import Snapshot
 from .languages import for_path
-from .ollama import chat, endpoint
+from .ollama import chat, load_settings
+from .tokens import LLAMA, QWEN
 
-LLAMA = "llama3.2:3b"
-QWEN = "qwen2.5-coder:7b"
 TEXT = {"type": "string"}
 DIRECTIVE = {"type": "string", "maxLength": 240}
 
@@ -18,7 +17,7 @@ def refine(path: Path) -> Path | None:
     language = for_path(path)
     original = Snapshot.load(path, language)
     signature = language.signature(original.source)
-    ask = partial(chat, endpoint(), language.instructions())
+    ask = partial(chat, load_settings(), language.instructions())
     context = {"language": language.name, "source": original.source}
     if settings := language.project_rules(path):
         context["project_settings"] = settings

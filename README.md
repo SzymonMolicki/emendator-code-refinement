@@ -5,7 +5,8 @@ and reviews the changes. Qwen simplifies functions and improves variable names.
 
 The prototype supports [Python](src/emendator/instructions/python.md) (`.py`)
 and [JavaScript](src/emendator/instructions/javascript.md) (`.js`, `.mjs`)
-files up to **1,200 bytes**.
+files. Each request must fit the selected model's token budget, including
+the reply.
 
 ## Requirements
 
@@ -17,11 +18,34 @@ ollama pull llama3.2:3b
 ollama pull qwen2.5-coder:7b
 ```
 
-Run the commands below from the project directory. Emendator reads
-`OLLAMA_HOST` from the environment first, then from `.env` in the current
-directory. The example uses `http://127.0.0.1:11434`. Only loopback HTTP
-addresses with a port are supported, including local SSH tunnels.
-Keep `.env` private.
+## Configuration
+
+Run the commands below from the project directory. The setup commands
+copy [`.env.example`](.env.example) if `.env` is missing. Keep `.env` private.
+Explicit environment variables override the corresponding settings in the
+current directory's `.env`.
+
+```dotenv
+OLLAMA_HOST=http://127.0.0.1:11434
+EMENDATOR_CONTEXT_SIZE=16384
+```
+
+- `OLLAMA_HOST` is required. Use a loopback HTTP address with a port, including
+  the local end of an SSH tunnel.
+- `EMENDATOR_CONTEXT_SIZE` defaults to **16384 tokens per request**. Choose
+  an integer from 4096 to 32768. Try 8192 if GPU memory is limited. Changes
+  take effect on the next CLI run.
+
+Emendator counts tokens locally with the Llama and Qwen vocabularies bundled
+in `splintr-rs`. After upgrading, rerun `python -m pip install -e .` in your
+environment to install this dependency. No tokenizer download is needed at
+runtime.
+
+The budget includes the full instructions, source, applicable Ruff settings,
+chat template allowance and response. A revision also needs space for the
+previous candidate and feedback. If a step would exceed the budget, the CLI
+reports the estimated requirement and configured limit without saving changes.
+A separate 1 MiB read limit protects against accidentally selecting a huge file.
 
 ## Windows (PowerShell)
 
@@ -63,3 +87,9 @@ demo=$(mktemp -d)
 cp examples/totals.py "$demo/totals.py"
 emendator "$demo/totals.py"
 ```
+
+## Run the tests
+
+The tests simulate Ollama. With the environment activated, run
+`python -m unittest discover -s tests -v`. In PowerShell you can also run
+`.\.venv\Scripts\python.exe -m unittest discover -s tests -v` directly.

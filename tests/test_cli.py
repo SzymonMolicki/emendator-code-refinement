@@ -10,8 +10,9 @@ from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from emendator import files
+from emendator import files, ollama
 from emendator.cli import main
+from emendator.tokens import QWEN, TEMPLATE_RESERVE, count_tokens
 
 SOURCE = "def total(items):\n    x=0\n    for n in items:\n        x+=n\n    return x\n"
 EDIT = "def total(items):\n    result = sum(items)\n    return result\n"
@@ -28,7 +29,7 @@ def response(content, **overrides):
         **overrides,
     }
     reply = Mock(status=200)
-    reply.read.return_value = json.dumps(envelope).encode()
+    reply.read.side_effect = io.BytesIO(json.dumps(envelope).encode()).read
     return reply
 
 
@@ -38,6 +39,7 @@ class CliTests(unittest.TestCase):
         self.enterContext(chdir(folder))
         self.enterContext(patch.dict(os.environ))
         os.environ.pop("OLLAMA_HOST", None)
+        os.environ.pop("EMENDATOR_CONTEXT_SIZE", None)
         Path(".env").write_text("OLLAMA_HOST=http://127.0.0.1:11435\n")
         self.path = Path("price report.v1.py")
         self.backup = Path("price report.v1_backup.py")
@@ -45,7 +47,7 @@ class CliTests(unittest.TestCase):
         self.http = self.enterContext(patch("emendator.ollama.HTTPConnection"))
         self.connection = self.http.return_value
 
-    def invoke(self, *answers, path=None, success=True):
+    def invoke(self, *answers, path=None, success=True, context_size=16384):
         self.http.reset_mock()
         self.connection.getresponse.side_effect = [
             response(item) if isinstance(item, dict) else item for item in answers
@@ -64,12 +66,16 @@ class CliTests(unittest.TestCase):
         self.requests = []
         self.inputs = []
         self.prompts = []
+        self.limits = []
         for call in self.connection.request.call_args_list:
             method, uri, data, _headers = call.args
             self.assertEqual((method, uri), ("POST", "/api/chat"))
             payload = json.loads(data)
             self.assertFalse(payload["stream"])
-            self.assertEqual(payload["options"]["num_ctx"], 4096)
+            self.assertFalse(payload["truncate"])
+            self.assertFalse(payload["shift"])
+            self.assertEqual(payload["options"]["num_ctx"], context_size)
+            self.limits.append(payload["options"]["num_predict"])
             self.requests.append(payload["model"])
             self.prompts.append(payload["messages"][0]["content"])
             self.inputs.append(json.loads(payload["messages"][1]["content"]))
@@ -142,7 +148,7 @@ class CliTests(unittest.TestCase):
         Path("bad.py").write_text("return 1")
         Path("bad.js").write_text("function f( {")
         Path("empty.py").touch()
-        Path("huge.py").write_text("#" * 1201)
+        Path("huge.py").write_bytes(b"#" * (1024 * 1024 + 1))
         Path("secret.txt").write_text(SOURCE)
         Path("folder.py").mkdir()
         Path("broken.py").write_bytes(b"# coding: utf-8\n\xff")
@@ -198,11 +204,110 @@ class CliTests(unittest.TestCase):
             self.invoke(PLAN, {"code": SOURCE})
             self.http.assert_called_with("127.0.0.1", 11436, timeout=120)
 
-    def test_combined_context_limit(self):
-        Path("ruff.toml").write_text('ignore = ["' + "F" * 4100 + '"]')
-        self.assertIn("4096", self.invoke(success=False))
+    def test_context_from_dotenv_and_environment_override(self):
+        Path(".env").write_text(
+            "OLLAMA_HOST=http://localhost:11435\nEMENDATOR_CONTEXT_SIZE=4096\n"
+        )
+        self.invoke(PLAN, {"code": SOURCE}, context_size=4096)
+        with patch.dict(os.environ, EMENDATOR_CONTEXT_SIZE="32768"):
+            self.invoke(PLAN, {"code": SOURCE}, context_size=32768)
+        self.assert_untouched()
+
+    def test_invalid_context_never_reaches_ollama(self):
+        for value in ["", "-1", "4095", "32769", "8k", "8192.0", "1" * 5000]:
+            with self.subTest(value=value[:10]):
+                os.environ["EMENDATOR_CONTEXT_SIZE"] = value
+                self.assertIn("EMENDATOR_CONTEXT_SIZE", self.invoke(success=False))
+                self.http.assert_not_called()
+        self.assert_untouched()
+
+    def test_invalid_dotenv_context_can_be_overridden(self):
+        Path(".env").write_text(
+            "OLLAMA_HOST=http://localhost:11435\nEMENDATOR_CONTEXT_SIZE=invalid\n"
+        )
+        self.assertIn("EMENDATOR_CONTEXT_SIZE", self.invoke(success=False))
+        self.http.assert_not_called()
+        with patch.dict(os.environ, EMENDATOR_CONTEXT_SIZE="8192"):
+            self.invoke(PLAN, {"code": SOURCE}, context_size=8192)
+        self.assert_untouched()
+
+    def test_context_includes_ruff_settings_before_planning(self):
+        Path("ruff.toml").write_text('ignore = ["' + "F1" * 10000 + '"]')
+        self.assertIn("16384", self.invoke(success=False))
         self.http.assert_not_called()
         self.assert_untouched()
+
+    def test_large_source_and_revision_keep_all_messages(self):
+        os.environ["EMENDATOR_CONTEXT_SIZE"] = "8192"
+        header = "# " + 'café "prices" ' * 180 + "\n"
+        original = header + SOURCE
+        first = header + EDIT
+        final = first.replace("result", "item_total")
+        raw = original.replace("\n", "\r\n").encode()
+        self.path.write_bytes(raw)
+        self.invoke(
+            PLAN, {"code": first}, REVISE, {"code": final}, APPROVE, context_size=8192
+        )
+        self.assertEqual(self.backup.read_bytes(), raw)
+        self.assertEqual(self.path.read_bytes(), final.replace("\n", "\r\n").encode())
+        self.assertEqual(self.limits[::2], [256, 256, 256])
+        self.assertTrue(all(item["source"] == original for item in self.inputs))
+        self.assertTrue(all("PEP 8" in prompt for prompt in self.prompts))
+        self.assertEqual(self.inputs[3]["previous_candidate"], first)
+        self.assertEqual(self.inputs[3]["feedback"], REVISE["feedback"])
+        self.assertLess(self.limits[3], self.limits[1])
+        for step in (1, 3):
+            user = json.dumps(self.inputs[step], ensure_ascii=False)
+            prompt = count_tokens(QWEN, self.prompts[step]) + count_tokens(QWEN, user)
+            self.assertEqual(self.limits[step], 8192 - TEMPLATE_RESERVE - prompt)
+
+    def test_rewrite_needs_room_for_the_entire_file(self):
+        os.environ["EMENDATOR_CONTEXT_SIZE"] = "4096"
+        source = "# " + "1" * 2200 + "\n" + SOURCE
+        self.path.write_bytes(source.encode())
+        err = self.invoke(PLAN, success=False, context_size=4096)
+        self.assertIn("4096", err)
+        self.assertIn(QWEN, err)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.path.read_bytes(), source.encode())
+        self.assertFalse(self.backup.exists())
+
+    def test_revision_over_budget_never_writes_or_drops_feedback(self):
+        os.environ["EMENDATOR_CONTEXT_SIZE"] = "4096"
+        header = "# " + "1" * 1300 + "\n"
+        self.path.write_bytes((header + SOURCE).encode())
+        err = self.invoke(
+            PLAN, {"code": header + EDIT}, REVISE, success=False, context_size=4096
+        )
+        self.assertIn("4096", err)
+        self.assertIn(QWEN, err)
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.path.read_bytes(), (header + SOURCE).encode())
+        self.assertFalse(self.backup.exists())
+
+    def test_response_larger_than_64_kib(self):
+        source = "#" * 70000 + "\n" + SOURCE
+        self.path.write_bytes(source.encode())
+        self.invoke(PLAN, {"code": source})
+        self.assertEqual(self.path.read_bytes(), source.encode())
+        self.assertFalse(self.backup.exists())
+
+    def test_oversized_http_response_is_rejected(self):
+        with patch.object(ollama, "MAX_RESPONSE_BYTES", 100):
+            err = self.invoke(PLAN, success=False)
+        self.assertIn("read limit", err)
+        self.assert_untouched()
+
+    def test_over_budget_approval_cannot_authorize_a_write(self):
+        for reply in (
+            response(APPROVE, eval_count=257),
+            response(APPROVE, prompt_eval_count=16380, eval_count=20),
+            response({"decision": "approve", "feedback": "🐈" * 200}),
+        ):
+            with self.subTest(reply=reply):
+                err = self.invoke(PLAN, {"code": EDIT}, reply, success=False)
+                self.assertIn("token budget", err)
+                self.assert_untouched()
 
     def test_transport_protocol_and_incomplete_replies(self):
         for reply in [
@@ -213,6 +318,11 @@ class CliTests(unittest.TestCase):
             response({}, message={"content": "not JSON"}),
             response({"code": EDIT}, done=False),
             response({"code": EDIT}, done_reason="length"),
+            response({"code": EDIT}, done_reason=None),
+            response({"code": EDIT}, eval_count=-1),
+            response({"code": EDIT}, prompt_eval_count="10"),
+            response({"code": EDIT}, eval_count=16384),
+            response({"code": EDIT}, prompt_eval_count=16380, eval_count=20),
             response({"code": None}),
         ]:
             with self.subTest(reply=reply):
@@ -238,6 +348,20 @@ class CliTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.invoke(PLAN, {"code": code}, success=False)
                 self.assert_untouched()
+
+    def test_stock_report_rejects_renamed_keyword_even_if_caller_is_updated(self):
+        example = Path(__file__).resolve().parents[1] / "examples" / "stock_report.py"
+        original = example.read_bytes()
+        self.path.write_bytes(original)
+        candidate = original.decode("utf-8").replace("minimum_stock", "threshold")
+        self.assertIn("threshold=", candidate)
+
+        plan = {"instructions": "Improve local variable names."}
+        err = self.invoke(plan, {"code": candidate}, success=False)
+        self.assertIn("Edit rejected", err)
+        self.assertEqual(self.requests, ["llama3.2:3b", QWEN])
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertFalse(self.backup.exists())
 
     def test_preserve_methods_comments_and_module_statements_without_execution(self):
         tail = "\n# Keep me\nclass API:\n    async def get(self, *, count=1):\n        return count\n"
