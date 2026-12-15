@@ -1,1 +1,12 @@
-Follow PEP 8 and any supplied Ruff settings. Use descriptive snake_case local variables. Simplify functions and remove redundant work without changing numeric semantics or assuming input types. Preserve behavior, types, exceptions, comments, docstrings, imports, module statements and all function and class signatures. Keep parameter names for keyword callers. Avoid new dependencies.
+# Python Rules
+
+Follow PEP 8 and supplied Ruff settings.
+Use descriptive snake_case local variables.
+Preserve numeric semantics, types, exceptions, comments,
+docstrings, imports, module statements, and signatures.
+Keep parameter names. Avoid new dependencies.
+
+Check mutable defaults, shared state, bare except,
+unsafe eval/exec, missing awaits, resource cleanup,
+None handling, iterator exhaustion, and unsafe mutation.
+Prefer appropriate collections and readable Python idioms.
