@@ -1,0 +1,64 @@
+Date : 2026-12-15 18:43:25
+Directory : d:\projectsGYM\AIIP\emendator-code-refinement
+Total : 27 files,  1447 codes, 32 comments, 274 blanks, all 1753 lines
+
+Languages
++------------+------------+------------+------------+------------+------------+
+| language   | files      | code       | comment    | blank      | total      |
++------------+------------+------------+------------+------------+------------+
+| Python     |         17 |      1,229 |         31 |        213 |      1,473 |
+| Markdown   |          5 |        111 |          0 |         30 |        141 |
+| JavaScript |          2 |         31 |          0 |          8 |         39 |
+| TypeScript |          1 |         31 |          1 |         10 |         42 |
+| C          |          1 |         23 |          0 |          8 |         31 |
+| TOML       |          1 |         22 |          0 |          5 |         27 |
++------------+------------+------------+------------+------------+------------+
+
+Directories
++----------------------------------------------------------------------------------------+------------+------------+------------+------------+------------+
+| path                                                                                   | files      | code       | comment    | blank      | total      |
++----------------------------------------------------------------------------------------+------------+------------+------------+------------+------------+
+| .                                                                                      |         27 |      1,447 |         32 |        274 |      1,753 |
+| . (Files)                                                                              |          2 |         95 |          0 |         28 |        123 |
+| examples                                                                               |          7 |        169 |          5 |         56 |        230 |
+| src                                                                                    |         16 |        704 |         25 |        139 |        868 |
+| src\emendator                                                                          |         16 |        704 |         25 |        139 |        868 |
+| src\emendator (Files)                                                                  |          8 |        465 |         19 |         76 |        560 |
+| src\emendator\instructions                                                             |          4 |         38 |          0 |          7 |         45 |
+| src\emendator\languages                                                                |          4 |        201 |          6 |         56 |        263 |
+| tests                                                                                  |          2 |        479 |          2 |         51 |        532 |
++----------------------------------------------------------------------------------------+------------+------------+------------+------------+------------+
+
+Files
++----------------------------------------------------------------------------------------+------------+------------+------------+------------+------------+
+| filename                                                                               | language   | code       | comment    | blank      | total      |
++----------------------------------------------------------------------------------------+------------+------------+------------+------------+------------+
+| d:\projectsGYM\AIIP\emendator-code-refinement\README.md                                | Markdown   |         73 |          0 |         23 |         96 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\examples\review_c.c                      | C          |         23 |          0 |          8 |         31 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\examples\review_javascript.js            | JavaScript |         24 |          0 |          7 |         31 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\examples\review_python.py                | Python     |         21 |          0 |         14 |         35 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\examples\review_typescript.ts            | TypeScript |         31 |          1 |         10 |         42 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\examples\stock_report.py                 | Python     |         58 |          4 |         15 |         77 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\examples\totals.js                       | JavaScript |          7 |          0 |          1 |          8 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\examples\totals.py                       | Python     |          5 |          0 |          1 |          6 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\pyproject.toml                           | TOML       |         22 |          0 |          5 |         27 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\__init__.py                | Python     |          1 |          2 |          3 |          6 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\__main__.py                | Python     |          3 |          0 |          2 |          5 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\cli.py                     | Python     |         26 |          1 |          5 |         32 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\diagnostics.py             | Python     |         61 |          9 |         16 |         86 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\files.py                   | Python     |        119 |          3 |         16 |        138 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\instructions\general.md    | Markdown   |         11 |          0 |          2 |         13 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\instructions\javascript.md | Markdown   |         10 |          0 |          2 |         12 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\instructions\python.md     | Markdown   |         10 |          0 |          2 |         12 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\instructions\typescript.md | Markdown   |          7 |          0 |          1 |          8 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\languages\__init__.py      | Python     |         46 |          1 |         19 |         66 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\languages\javascript.py    | Python     |         69 |          3 |         16 |         88 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\languages\python.py        | Python     |         64 |          1 |         11 |         76 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\languages\typescript.py    | Python     |         22 |          1 |         10 |         33 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\ollama.py                  | Python     |        154 |          1 |         13 |        168 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\tokens.py                  | Python     |         31 |          2 |         11 |         44 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\src\emendator\workflow.py                | Python     |         70 |          1 |         10 |         81 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\tests\test_cli.py                        | Python     |        447 |          1 |         45 |        493 |
+| d:\projectsGYM\AIIP\emendator-code-refinement\tests\test_tokens.py                     | Python     |         32 |          1 |          6 |         39 |
+| Total                                                                                  |            |      1,447 |         32 |        274 |      1,753 |
++----------------------------------------------------------------------------------------+------------+------------+------------+------------+------------+

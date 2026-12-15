@@ -490,3 +490,46 @@ class CliTests(unittest.TestCase):
         self.assertIn(str(self.backup), err)
         self.assertEqual(self.path.read_text(), SOURCE)
         self.assertEqual(self.backup.read_text(), SOURCE)
+
+#Diagnostics autonomus testing grounds begin here
+
+    def steps(self, output):
+        table = output.partition("Diagnostics")[2].splitlines()[2:-1]
+        return [(row[:8].strip(), row.split("  ")[-1].strip()) for row in table]
+
+    def test_diagnostics_show_every_step_and_its_result(self):
+        final = EDIT.replace("result", "item_total")
+        timing = {"total_duration": 4 * 10**9, "eval_count": 60, "eval_duration": 10**9}
+        plan = response(PLAN, **timing)
+        out = self.invoke(plan, {"code": EDIT}, REVISE, {"code": final}, APPROVE)
+        self.assertEqual(
+            self.steps(out),
+            [
+                ("plan", "ok"),
+                ("edit 1", "check passed"),
+                ("review 1", "revise"),
+                ("edit 2", "check passed"),
+                ("review 2", "approve"),
+            ],
+        )
+        self.assertIn("60 tok/s", out)
+        self.assertIn("Total: 4.0 s", out)
+
+    def test_diagnostics_show_the_step_that_failed(self):
+        cut_off = response({"code": EDIT}, done_reason="length", eval_count=9000)
+        for replies, last in [
+            ([PLAN, cut_off], ("edit 1", "failed")),
+            ([PLAN, TimeoutError("timed out")], ("edit 1", "failed")),
+            ([PLAN, {"code": EDIT.replace("total(", "other(")}], ("edit 1", "failed")),
+            (
+                [PLAN, {"code": EDIT}, {"decision": "reject", "feedback": ""}],
+                ("review 1", "reject"),
+            ),
+        ]:
+            with self.subTest(last=last):
+                err = self.invoke(*replies, success=False)
+                self.assertEqual(self.steps(err)[-1], last)
+                self.assert_untouched()
+        self.assertNotIn("Diagnostics", self.invoke(path="missing.py", success=False))
+        
+#Diagnostics autonomus testing grounds end here

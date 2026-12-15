@@ -87,6 +87,28 @@ demo=$(mktemp -d)
 cp examples/totals.py "$demo/totals.py"
 emendator "$demo/totals.py"
 ```
+## Diagnostics
+Every run ends with one row per model call. This example uses made-up numbers.
+```text
+Diagnostics (In and Out count tokens)
+Step      Model             Time   Speed     In   Out  Context  Result
+plan      llama3.2:3b       2.6 s  48 tok/s  344  15   2%       ok
+edit 1    qwen2.5-coder:7b  4.1 s  21 tok/s  348  37   2%       check passed
+review 1  llama3.2:3b       0.8 s  48 tok/s  399  12   3%       approve
+Total: 7.4 s, 3.9 s of it loading models
+```
+- **Time** is the whole call, including loading the model.
+- **Speed** is how fast the model writes its reply.
+- **In** and **Out** are the tokens that the model read and wrote.
+- **Context** is the share of `EMENDATOR_CONTEXT_SIZE` that the call used.
+- **Result** is `ok` for a plan, `check passed` or `no change` for an edit, and
+  Llama's decision for a review. `failed` marks the step that stopped the run.
+
+`check passed` means that the edit kept the signatures, imports and comments.
+It does not prove that the code still behaves the same.
+
+Ollama measures these numbers. A dash means that it did not send one.
+[`diagnostics.py`](src/emendator/diagnostics.py) collects and prints them.
 
 ## Run the tests
 
