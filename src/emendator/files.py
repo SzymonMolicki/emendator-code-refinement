@@ -42,14 +42,60 @@ def _write(stream: BinaryIO, data: bytes, mode: int) -> None:
     os.fsync(stream.fileno())
 
 
+def write_new(path: Path, data: bytes, mode: int = 0o600) -> None:
+    """Create an export or backup exclusively and remove partial writes."""
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | BINARY_FLAG
+    fd = os.open(path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            _write(stream, data, mode)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
 @dataclass(frozen=True)
-class Snapshot:
-    path: Path
+class Source:
+    """The input to a refinement, independent of where the text came from."""
+
     raw: bytes
-    info: os.stat_result
     source: str
     encoding: str
     newline: str
+
+    @staticmethod
+    def from_text(text: str, language: Language) -> "Source":
+        if not text.strip():
+            raise EmendatorError("Enter some code first.")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        encoding = language.encoding(text.encode("utf-8"))
+        if encoding == "utf-8-sig":
+            text = text.removeprefix("\ufeff")
+        raw = text.encode(encoding)
+        if len(raw) > MAX_SOURCE_BYTES:
+            raise EmendatorError("Source exceeds the 1 MiB limit.")
+        if language.encoding(raw) != encoding or raw.decode(encoding) != text:
+            raise EmendatorError("Cannot round-trip the pasted source encoding.")
+        return Source(raw, text, encoding, "\n")
+
+    def render(self, code: str, language: Language) -> tuple[str, bytes]:
+        normalized = code.replace("\r\n", "\n").replace("\r", "\n")
+        # A model may omit the last line break or add one of its own.
+        content = normalized.rstrip("\n") + self.source[len(self.source.rstrip("\n")) :]
+        text = content.replace("\n", self.newline)
+        result = text.encode(self.encoding)
+        if (
+            language.encoding(result) != self.encoding
+            or result.decode(self.encoding) != text
+        ):
+            raise EmendatorError("The proposed edit changes the source encoding.")
+        return content, result
+
+
+@dataclass(frozen=True)
+class Snapshot(Source):
+    path: Path
+    info: os.stat_result
 
     @classmethod
     def load(cls, path: Path, language: Language) -> "Snapshot":
@@ -68,20 +114,7 @@ class Snapshot:
                 "Mixed line endings. Normalize the file before editing."
             )
         newline = next(iter(endings), "\n")
-        return cls(path, data, info, text.replace(newline, "\n"), encoding, newline)
-
-    def render(self, code: str, language: Language) -> tuple[str, bytes]:
-        normalized = code.replace("\r\n", "\n").replace("\r", "\n")
-        # A model may omit the last line break or add one of its own.
-        content = normalized.rstrip("\n") + self.source[len(self.source.rstrip("\n")) :]
-        text = content.replace("\n", self.newline)
-        result = text.encode(self.encoding)
-        if (
-            language.encoding(result) != self.encoding
-            or result.decode(self.encoding) != text
-        ):
-            raise EmendatorError("The proposed edit changes the source encoding.")
-        return content, result
+        return cls(data, text.replace(newline, "\n"), encoding, newline, path, info)
 
     def _check_current(self) -> None:
         data, info = _read(self.path)
@@ -112,18 +145,11 @@ class Snapshot:
                 _write(stream, result, mode)
             self._check_current()
             try:
-                flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | BINARY_FLAG
-                fd = os.open(backup, flags, 0o600)
+                write_new(backup, self.raw, mode)
             except FileExistsError as exc:
                 raise EmendatorError(
                     f"Backup already exists. Move it before retrying: {backup}"
                 ) from exc
-            try:
-                with os.fdopen(fd, "wb") as copy:
-                    _write(copy, self.raw, mode)
-            except BaseException:
-                backup.unlink(missing_ok=True)
-                raise
             try:
                 self._check_current()
                 os.replace(staged, self.path)

@@ -16,8 +16,17 @@ dependencies = [
     "tree-sitter-typescript>=0.23,<0.24",
 ]
 
+[project.optional-dependencies]
+gui = [
+    "PySide6-Essentials>=6.8,<7",
+    "Pygments>=2.18,<3",
+]
+
 [project.scripts]
 emendator = "emendator.cli:main"
+
+[project.gui-scripts]
+emendator-gui = "emendator.gui:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

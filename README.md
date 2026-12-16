@@ -2,6 +2,8 @@
 
 Emendator refactors one file at a time using local Ollama models. Llama plans
 and reviews the changes. Qwen simplifies functions and improves variable names.
+The CLI applies approved changes immediately. The optional [desktop app](#desktop-app)
+lets you review the differences first.
 
 Emendator supports [Python](src/emendator/instructions/python.md) (`.py`),
 [JavaScript](src/emendator/instructions/javascript.md) (`.js`, `.mjs`) and
@@ -34,7 +36,7 @@ EMENDATOR_CONTEXT_SIZE=16384
   the local end of an SSH tunnel.
 - `EMENDATOR_CONTEXT_SIZE` defaults to **16384 tokens per request**. Choose
   an integer from 4096 to 32768. Try 8192 if GPU memory is limited. Changes
-  take effect on the next CLI run.
+  take effect on the next refinement.
 
 Emendator counts tokens locally with the Llama and Qwen vocabularies bundled
 in `splintr-rs`. After upgrading, rerun `python -m pip install -e .` in your
@@ -88,7 +90,53 @@ cp examples/totals.py "$demo/totals.py"
 emendator "$demo/totals.py"
 ```
 
-## Diagnostics
+## Desktop app
+
+The desktop app uses PySide6 (Qt Widgets) and Pygments. The base CLI install
+works without either package. After setting up the environment and Ollama as
+described above, install the `gui` extra from the project directory.
+
+On macOS or Linux, with the virtual environment active, run
+
+```sh
+python -m pip install -e ".[gui]"
+emendator-gui
+emendator-gui "examples/totals.py"
+```
+
+On Windows, run these commands from PowerShell
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[gui]"
+.\.venv\Scripts\emendator-gui.exe
+.\.venv\Scripts\emendator-gui.exe "examples\totals.py"
+```
+
+The filename is optional. You can also run `python -m emendator.gui` in
+the activated environment. Use a disposable copy when trying **Apply**.
+
+1. **Open file** or drop one local source file into the window. The app
+   detects the language and keeps the original read-only. Alternatively,
+   type or paste code and choose the language. **Edit as text** detaches
+   a copy from its file and disables in-place saving.
+2. Select **Refine code**. You can cancel while waiting. The app discards
+   late replies and stops the next request. Ollama may finish a request
+   already in progress. Errors and unchanged results leave the input in place.
+3. Use **Changes**, **Original** and **Refined** to inspect the result.
+   The arrows jump between changes. The split button aligns both versions
+   side by side. **Back** discards the proposal and returns to the input.
+4. Choose how to keep the result. **Copy code** copies the entire refined
+   text, even from the diff tab. **Save as…** creates a new file and refuses
+   to overwrite existing files. Neither action modifies the input file.
+   **Apply** is available only for files opened from disk. It preserves the
+   original as `<stem>_backup<suffix>` before replacing it. An existing backup
+   or concurrent edit blocks replacement.
+
+Use the sun or moon button to switch themes. Keyboard shortcuts include
+Ctrl+O to open a file, Ctrl+Enter to refine and Esc to cancel or go back.
+On macOS use Command in place of Ctrl.
+
+## CLI diagnostics
 
 Emendator prints a row for each attempted Ollama request. The report goes to
 stdout on success and stderr on failure. If the run stops before the first
@@ -120,11 +168,9 @@ code, plans and review feedback because the models can quote the source.
 A passed check confirms structural compatibility. Review the diff for behavior
 changes. Only the CLI's `Updated` message confirms that the file was replaced.
 
-See the [workflow](docs/workflow.md) for details on validation, retries and
-backups.
-
 ## Run the tests
 
-The tests simulate Ollama. With the environment activated, run
+The tests simulate Ollama. Install the `gui` extra to include the desktop
+tests, which use Qt's offscreen platform. With the environment activated, run
 `python -m unittest discover -s tests -v`. In PowerShell you can also run
 `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` directly.

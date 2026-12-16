@@ -1,12 +1,14 @@
 """Llama plans and reviews. Qwen edits. Local checks govern each write."""
 
-from functools import partial
+from concurrent.futures import CancelledError
+from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 
 from . import EmendatorError
 from .diagnostics import Diagnostics
-from .files import Snapshot
-from .languages import for_path
+from .files import Snapshot, Source
+from .languages import Language, for_path
 from .ollama import chat, load_settings
 from .tokens import LLAMA, QWEN
 
@@ -14,14 +16,54 @@ TEXT = {"type": "string"}
 DIRECTIVE = {"type": "string", "maxLength": 240}
 
 
+@dataclass(frozen=True)
+class Proposal:
+    """The exact text and bytes that passed validation and review."""
+
+    original: Source
+    code: str
+    raw: bytes
+
+    def apply(self) -> Path | None:
+        if not isinstance(self.original, Snapshot):
+            raise EmendatorError("Pasted code has no original file. Use Save as.")
+        return self.original.commit(self.raw)
+
+
 def refine(path: Path, diagnostics: Diagnostics) -> Path | None:
+    """The CLI applies approved changes immediately."""
     language = for_path(path)
     original = Snapshot.load(path, language)
+    proposal = propose(original, language, diagnostics)
+    if proposal is None:
+        return original.commit(original.raw)
+    return proposal.apply()
+
+
+def propose(
+    original: Source,
+    language: Language,
+    diagnostics: Diagnostics,
+    cancel: Event | None = None,
+) -> Proposal | None:
+    """Prepare a reviewed replacement without writing any files."""
     signature = language.signature(original.source)
-    ask = partial(chat, load_settings(), language.instructions(), diagnostics)
+    settings = load_settings()
+    rules = language.instructions()
+
+    def ask(*args, **kwargs) -> dict:
+        if cancel is not None and cancel.is_set():
+            raise CancelledError
+        reply = chat(settings, rules, diagnostics, *args, **kwargs)
+        if cancel is not None and cancel.is_set():
+            raise CancelledError
+        return reply
+
     context = {"language": language.name, "source": original.source}
-    if settings := language.project_rules(path):
-        context["project_settings"] = settings
+    if isinstance(original, Snapshot):
+        project = language.project_rules(original.path)
+        if project:
+            context["project_settings"] = project
 
     plan = ask(
         "plan",
@@ -56,7 +98,7 @@ def refine(path: Path, diagnostics: Diagnostics) -> Path | None:
         candidate, result = original.render(candidate, language)
         if result == original.raw:
             diagnostics.mark("no change")
-            return original.commit(result)
+            return None
         diagnostics.record_changes(original.source, candidate)
         if language.signature(candidate) != signature:
             raise EmendatorError(
@@ -82,7 +124,7 @@ def refine(path: Path, diagnostics: Diagnostics) -> Path | None:
             raise EmendatorError("Llama requested a revision without feedback.")
         diagnostics.mark(decision)
         if decision == "approve":
-            return original.commit(result)
+            return Proposal(original, candidate, result)
         if decision == "reject":
             raise EmendatorError("Llama rejected the proposed changes.")
         if attempt == 0:
