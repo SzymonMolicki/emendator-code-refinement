@@ -13,6 +13,11 @@ the reply.
 Use Python 3.11 or newer on Windows, macOS or Linux. Start Ollama and
 download both models on the machine running the server.
 
+The window uses Tkinter, which is part of Python and cannot be installed with
+pip. The python.org installers for Windows and macOS include it. On Debian or
+Ubuntu run `sudo apt install python3-tk`. With Homebrew run
+`brew install python-tk`.
+
 ```sh
 ollama pull llama3.2:3b
 ollama pull qwen2.5-coder:7b
@@ -34,7 +39,7 @@ EMENDATOR_CONTEXT_SIZE=16384
   the local end of an SSH tunnel.
 - `EMENDATOR_CONTEXT_SIZE` defaults to **16384 tokens per request**. Choose
   an integer from 4096 to 32768. Try 8192 if GPU memory is limited. Changes
-  take effect on the next CLI run.
+  take effect on the next run.
 
 Emendator counts tokens locally with the Llama and Qwen vocabularies bundled
 in `splintr-rs`. After upgrading, rerun `python -m pip install -e .` in your
@@ -43,9 +48,20 @@ runtime.
 
 The budget includes the full instructions, source, applicable Ruff settings,
 chat template allowance and response. A revision also needs space for the
-previous candidate and feedback. If a step would exceed the budget, the CLI
+previous candidate and feedback. If a step would exceed the budget, Emendator
 reports the estimated requirement and configured limit without saving changes.
 A separate 1 MiB read limit protects against accidentally selecting a huge file.
+
+## Window and terminal
+
+- `emendator` opens the window. Add a path to open that file at once.
+  Choose **Refine** to start. The window works on a temporary copy, so the
+  opened file stays unchanged until you save over it with **Save as...**.
+- `emendator-cli <path>` runs in the terminal. It replaces the file and keeps
+  the original beside it as `<stem>_backup<suffix>`.
+
+`python -m emendator` also opens the window. After upgrading from a version
+without the window, rerun `python -m pip install -e .` to update the commands.
 
 ## Windows (PowerShell)
 
@@ -60,7 +76,7 @@ if (-not (Test-Path -LiteralPath .env)) {
 }
 ```
 
-Try the CLI on a disposable copy. The commands work without activation.
+Try Emendator on a disposable copy. The commands work without activation.
 To use the shorter `emendator` command, you can activate the environment
 with `.\.venv\Scripts\Activate.ps1`.
 
@@ -80,7 +96,7 @@ python -m pip install -e .
 test -f .env || cp .env.example .env
 ```
 
-Try the CLI on a disposable copy.
+Try Emendator on a disposable copy.
 
 ```sh
 demo=$(mktemp -d)
@@ -88,7 +104,8 @@ cp examples/totals.py "$demo/totals.py"
 emendator "$demo/totals.py"
 ```
 ## Diagnostics
-Every run ends with one row per model call. This example uses made-up numbers.
+Every run ends with one row per model call, below the code in the window or in
+the terminal. This example uses made-up numbers.
 ```text
 Diagnostics (In and Out count tokens)
 Step      Model             Time   Speed     In   Out  Context  Result

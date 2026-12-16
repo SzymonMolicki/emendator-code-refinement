@@ -1,5 +1,7 @@
 """Desktop window. Refine a temporary copy of the code and show the changes."""
 
+import argparse
+import os
 import re
 import shutil
 import tempfile
@@ -21,7 +23,8 @@ from .workflow import refine
 
 RUFF_FILES = (".ruff.toml", "ruff.toml", "pyproject.toml")
 POLL_MS = 100
-FONT = ("Consolas", 10)
+# Tk may replace a missing font with a proportional one, which breaks columns.
+FONT = ("Consolas", 10) if os.name == "nt" else "TkFixedFont"
 LIGHT = {
     "window": "#f0f0f0",
     "button": "#e1e1e1",
@@ -254,11 +257,11 @@ class CodePane(ttk.Frame):
         # New line numbers start at the top. Bring them back beside the code.
         self.move(str(self.code.yview()[0]))
 
-    def paint(self, theme: dict[str, str], line: str, part: str) -> None:
+    def paint(self, theme: dict[str, str], change: str) -> None:
         self.gutter.configure(bg=theme["gutter"], fg=theme["muted"])
         for box in self.boxes:
-            box.tag_configure("changed", background=line)
-            box.tag_configure("part", background=part)
+            box.tag_configure("changed", background=theme[change])
+            box.tag_configure("part", background=theme[f"{change}_part"])
             box.tag_raise("sel")
 
 
@@ -387,8 +390,8 @@ class App(ttk.Frame):
                 selectbackground=theme["selection"],
                 selectforeground=text,
             )
-        self.source.paint(theme, theme["removed"], theme["removed_part"])
-        self.result.paint(theme, theme["added"], theme["added_part"])
+        self.source.paint(theme, "removed")
+        self.result.paint(theme, "added")
         _paint_title_bar(self.winfo_toplevel(), self.dark.get())
 
     def clear(self) -> None:
@@ -402,9 +405,10 @@ class App(ttk.Frame):
     def open(self) -> None:
         patterns = " ".join(f"*{suffix}" for suffix in LANGUAGES)
         name = filedialog.askopenfilename(filetypes=[("Source files", patterns)])
-        if not name:
-            return
-        path = Path(name)
+        if name:
+            self.load(Path(name))
+
+    def load(self, path: Path) -> None:
         try:
             opened = Snapshot.load(path, for_path(path))
         except Exception as exc:
@@ -555,7 +559,16 @@ class App(ttk.Frame):
         self.status.set(f"Saved: {name}")
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="emendator",
+        description="Open the Emendator window.",
+        epilog="Use emendator-cli to refactor a file in the terminal.",
+    )
+    parser.add_argument(
+        "path", type=Path, nargs="?", help=f"file to open ({', '.join(LANGUAGES)})"
+    )
+    path = parser.parse_args(argv).path
     try:
         # Without this, Windows blurs the window on scaled displays.
         from ctypes import windll
@@ -567,7 +580,12 @@ def main() -> None:
     root.title("Emendator")
     root.geometry("1200x800")
     root.minsize(800, 500)
-    App(root).pack(fill="both", expand=True)
+    app = App(root)
+    app.pack(fill="both", expand=True)
+    if path:
+        # Draw the window first, so that an error message appears above it.
+        root.update()
+        app.load(path)
     root.mainloop()
 
 
