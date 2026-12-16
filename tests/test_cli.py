@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import stat
 import tempfile
 import unittest
@@ -129,7 +130,10 @@ class CliTests(unittest.TestCase):
 
     def test_no_change_skips_review_and_writes(self):
         before = self.path.stat()
-        self.assertIn("No changes", self.invoke(PLAN, {"code": SOURCE.rstrip()}))
+        out = self.invoke(PLAN, {"code": SOURCE.rstrip()})
+        self.assertIn("No changes", out)
+        self.assertEqual(self.steps(out), [("plan", "ok"), ("edit 1", "no change")])
+        self.assertNotIn("lines added", out)
         self.assert_untouched()
         self.assertEqual(self.path.stat().st_ino, before.st_ino)
         self.assertEqual(self.path.stat().st_mtime_ns, before.st_mtime_ns)
@@ -233,7 +237,9 @@ class CliTests(unittest.TestCase):
 
     def test_context_includes_ruff_settings_before_planning(self):
         Path("ruff.toml").write_text('ignore = ["' + "F1" * 10000 + '"]')
-        self.assertIn("16384", self.invoke(success=False))
+        err = self.invoke(success=False)
+        self.assertIn("16384", err)
+        self.assertNotIn("Diagnostics", err)
         self.http.assert_not_called()
         self.assert_untouched()
 
@@ -269,6 +275,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("4096", err)
         self.assertIn(QWEN, err)
         self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.steps(err), [("plan", "ok")])
         self.assertEqual(self.path.read_bytes(), source.encode())
         self.assertFalse(self.backup.exists())
 
@@ -282,6 +289,10 @@ class CliTests(unittest.TestCase):
         self.assertIn("4096", err)
         self.assertIn(QWEN, err)
         self.assertEqual(len(self.requests), 3)
+        self.assertEqual(
+            self.steps(err),
+            [("plan", "ok"), ("edit 1", "check passed"), ("review 1", "revise")],
+        )
         self.assertEqual(self.path.read_bytes(), (header + SOURCE).encode())
         self.assertFalse(self.backup.exists())
 
@@ -307,6 +318,15 @@ class CliTests(unittest.TestCase):
             with self.subTest(reply=reply):
                 err = self.invoke(PLAN, {"code": EDIT}, reply, success=False)
                 self.assertIn("token budget", err)
+                self.assert_untouched()
+
+    def test_huge_token_counts_fail_without_writing(self):
+        for field in ("prompt_eval_count", "eval_count"):
+            with self.subTest(field=field):
+                approval = response(APPROVE, **{field: 10**400})
+                err = self.invoke(PLAN, {"code": EDIT}, approval, success=False)
+                self.assertIn("token budget", err)
+                self.assertEqual(self.steps(err)[-1], ("review 1", "failed"))
                 self.assert_untouched()
 
     def test_transport_protocol_and_incomplete_replies(self):
@@ -452,6 +472,23 @@ class CliTests(unittest.TestCase):
         self.assertEqual(path.read_text(), edit)
         self.assertEqual(Path("sample_backup.mjs").read_text(), code)
 
+    def test_typescript_uses_shared_diagnostics_and_checks(self):
+        path = Path("total price.ts")
+        source = "export function total(x: number): number { return x; }"
+        path.write_text(source)
+        unsafe = source.replace("x: number", "x: string")
+        err = self.invoke(PLAN, {"code": unsafe}, path=path, success=False)
+        self.assertEqual(self.steps(err)[-1], ("edit 1", "check failed"))
+        self.assertEqual(path.read_text(), source)
+        self.assertFalse(Path("total price_backup.ts").exists())
+        edit = source.replace("return x;", "const price = x; return price;")
+        out = self.invoke(PLAN, {"code": edit}, APPROVE, path=path)
+        self.assertEqual(self.inputs[0]["language"], "typescript")
+        self.assertIn("TypeScript Rules", self.prompts[1])
+        self.assertEqual(self.steps(out)[-1], ("review 1", "approve"))
+        self.assertEqual(path.read_text(), edit)
+        self.assertEqual(Path("total price_backup.ts").read_text(), source)
+
     def test_source_edited_during_generation(self):
         self.connection.request.side_effect = lambda *args: self.path.write_text(
             "external = 1"
@@ -494,7 +531,8 @@ class CliTests(unittest.TestCase):
     def steps(self, output):
         table = output.partition("Diagnostics")[2].partition("\nTotal:")[0]
         rows = table.splitlines()[2:]
-        return [(row[:8].strip(), row.split("  ")[-1].strip()) for row in rows]
+        columns = [re.split(r" {2,}", row) for row in rows]
+        return [(cells[0], cells[-1]) for cells in columns]
 
     def test_diagnostics_show_every_step_and_its_result(self):
         final = EDIT.replace("result", "item_total")
@@ -512,11 +550,28 @@ class CliTests(unittest.TestCase):
             ],
         )
         self.assertIn("60 tok/s", out)
-        self.assertIn("Total: 4.0 s", out)
-        self.assertIn("- plan: Simplify the loop.\n", out)
+        self.assertIn("Total: 4.0 s (partial)  Loading: -", out)
         self.assertIn("- edit 1: lines added: 2, removed: 4\n", out)
-        self.assertIn("- review 1: Use a more descriptive name.\n", out)
-        self.assertNotIn("- review 2", out)
+        self.assertIn("- edit 2: lines added: 2, removed: 4\n", out)
+        self.assertNotIn(PLAN["instructions"], out)
+        self.assertNotIn(REVISE["feedback"], out)
+
+    def test_model_text_stays_private_on_success_and_failure(self):
+        header = "# private-source-marker\n"
+        self.path.write_bytes((header + SOURCE).encode())
+        plan = {"instructions": f"Preserve {header}\x1b[31mprivate-plan-marker"}
+        feedback = f"Keep {header}private-feedback-marker"
+        for decision in ("reject", "approve"):
+            with self.subTest(decision=decision):
+                review = {"decision": decision, "feedback": feedback}
+                output = self.invoke(
+                    plan, {"code": header + EDIT}, review, success=decision == "approve"
+                )
+                self.assertEqual(self.steps(output)[-1], ("review 1", decision))
+                self.assertIn("lines added: 2, removed: 4", output)
+                self.assertNotIn("private-", output)
+                self.assertNotIn("\x1b", output)
+                self.assertEqual(self.inputs[1]["instructions"], plan["instructions"])
 
     def test_diagnostics_show_the_step_that_failed(self):
         cut_off = response({"code": EDIT}, done_reason="length", eval_count=9000)
@@ -528,6 +583,10 @@ class CliTests(unittest.TestCase):
                 ("edit 1", "check failed"),
             ),
             ([PLAN, {"code": "def total(:"}], ("edit 1", "check failed")),
+            (
+                [PLAN, {"code": EDIT}, {"decision": "revise", "feedback": " "}],
+                ("review 1", "failed"),
+            ),
             (
                 [PLAN, {"code": EDIT}, {"decision": "reject", "feedback": ""}],
                 ("review 1", "reject"),

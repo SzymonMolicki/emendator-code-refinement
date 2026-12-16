@@ -4,7 +4,7 @@ from functools import partial
 from pathlib import Path
 
 from . import EmendatorError
-from .diagnostics import Diagnostics, count_changes
+from .diagnostics import Diagnostics
 from .files import Snapshot
 from .languages import for_path
 from .ollama import chat, load_settings
@@ -35,7 +35,7 @@ def refine(path: Path, diagnostics: Diagnostics) -> Path | None:
     )
     if not plan["instructions"].strip():
         raise EmendatorError("Llama returned an empty plan.")
-    diagnostics.mark("ok", plan["instructions"])
+    diagnostics.mark("ok")
 
     assignment = {**context, **plan}
     for attempt in range(2):
@@ -52,17 +52,17 @@ def refine(path: Path, diagnostics: Diagnostics) -> Path | None:
         candidate = edit["code"]
         if not candidate.strip():
             raise EmendatorError("Qwen returned an empty file.")
+        diagnostics.mark("check failed")
         candidate, result = original.render(candidate, language)
         if result == original.raw:
             diagnostics.mark("no change")
             return original.commit(result)
-        changes = count_changes(original.source, candidate)
-        diagnostics.mark("check failed", changes)
+        diagnostics.record_changes(original.source, candidate)
         if language.signature(candidate) != signature:
             raise EmendatorError(
                 "Edit rejected. Check signatures, parameter use, missing code or comments."
             )
-        diagnostics.mark("check passed", changes)
+        diagnostics.mark("check passed")
 
         review = ask(
             f"review {attempt + 1}",
@@ -77,13 +77,14 @@ def refine(path: Path, diagnostics: Diagnostics) -> Path | None:
                 "feedback": DIRECTIVE,
             },
         )
-        diagnostics.mark(review["decision"], review["feedback"])
-        if review["decision"] == "approve":
-            return original.commit(result)
-        if review["decision"] == "reject":
-            raise EmendatorError("Llama rejected the proposed changes.")
-        if not review["feedback"].strip():
+        decision = review["decision"]
+        if decision == "revise" and not review["feedback"].strip():
             raise EmendatorError("Llama requested a revision without feedback.")
+        diagnostics.mark(decision)
+        if decision == "approve":
+            return original.commit(result)
+        if decision == "reject":
+            raise EmendatorError("Llama rejected the proposed changes.")
         if attempt == 0:
             assignment.update(previous_candidate=candidate, feedback=review["feedback"])
 

@@ -3,10 +3,10 @@
 Emendator refactors one file at a time using local Ollama models. Llama plans
 and reviews the changes. Qwen simplifies functions and improves variable names.
 
-The prototype supports [Python](src/emendator/instructions/python.md) (`.py`)
-and [JavaScript](src/emendator/instructions/javascript.md) (`.js`, `.mjs`)
-files. Each request must fit the selected model's token budget, including
-the reply.
+Emendator supports [Python](src/emendator/instructions/python.md) (`.py`),
+[JavaScript](src/emendator/instructions/javascript.md) (`.js`, `.mjs`) and
+[TypeScript](src/emendator/instructions/typescript.md) (`.ts`) files. Each
+request must fit the selected model's token budget, including the reply.
 
 ## Requirements
 
@@ -87,28 +87,41 @@ demo=$(mktemp -d)
 cp examples/totals.py "$demo/totals.py"
 emendator "$demo/totals.py"
 ```
+
 ## Diagnostics
-Every run ends with one row per model call. This example uses made-up numbers.
+
+Emendator prints a row for each attempted Ollama request. The report goes to
+stdout on success and stderr on failure. If the run stops before the first
+request, the CLI prints only the error. This example uses simulated measurements.
+
 ```text
-Diagnostics (In and Out count tokens)
-Step      Model             Time   Speed     In   Out  Context  Result
-plan      llama3.2:3b       2.6 s  48 tok/s  344  15   2%       ok
-edit 1    qwen2.5-coder:7b  4.1 s  21 tok/s  348  37   2%       check passed
-review 1  llama3.2:3b       0.8 s  48 tok/s  399  12   3%       approve
-Total: 7.4 s, 3.9 s of it loading models
+Diagnostics (Read and Write count tokens)
+Step      Model             Time   Loading  Speed     Read  Write  Context  Result
+plan      llama3.2:3b       2.6 s  1.9 s    48 tok/s  344   15     2%       ok
+edit 1    qwen2.5-coder:7b  4.1 s  1.8 s    21 tok/s  348   37     2%       check passed
+review 1  llama3.2:3b       0.8 s  0.2 s    48 tok/s  399   12     3%       approve
+Total: 7.5 s  Loading: 3.9 s
+- edit 1: lines added: 2, removed: 4
 ```
-- **Time** is the whole call, including loading the model.
-- **Speed** is how fast the model writes its reply.
-- **In** and **Out** are the tokens that the model read and wrote.
-- **Context** is the share of `EMENDATOR_CONTEXT_SIZE` that the call used.
-- **Result** is `ok` for a plan, `check passed` or `no change` for an edit, and
-  Llama's decision for a review. `failed` marks the step that stopped the run.
 
-`check passed` means that the edit kept the signatures, imports and comments.
-It does not prove that the code still behaves the same.
+- **Time** includes **Loading**. The totals sum Ollama's reported durations
+  across calls. A dash means a measurement is unavailable. A partial total
+  includes only calls that reported that duration.
+- **Speed** measures output tokens per second during generation. **Read** and
+  **Write** count input and output tokens. **Context** is their combined share
+  of the configured context window.
+- **Result** shows the planning outcome (`ok`), local edit outcome
+  (`no change`, `check passed`, `check failed`) or Llama's review decision
+  (`approve`, `revise`, `reject`). A failed request or malformed response shows
+  `failed`. A local budget check that blocks a request adds no row.
 
-Ollama measures these numbers. A dash means that it did not send one.
-[`diagnostics.py`](src/emendator/diagnostics.py) collects and prints them.
+Line counts compare each candidate with the original. Diagnostics omit source
+code, plans and review feedback because the models can quote the source.
+A passed check confirms structural compatibility. Review the diff for behavior
+changes. Only the CLI's `Updated` message confirms that the file was replaced.
+
+See the [workflow](docs/workflow.md) for details on validation, retries and
+backups.
 
 ## Run the tests
 
