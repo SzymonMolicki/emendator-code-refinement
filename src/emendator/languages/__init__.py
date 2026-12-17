@@ -2,11 +2,23 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from importlib.resources import files
 from pathlib import Path
 
 from .. import EmendatorError
-from . import javascript, python, typescript
+from . import javascript, javascript_edits, python, python_edits, typescript
+from .focus import Focus
+
+
+def instruction(name: str) -> str:
+    resource = files("emendator").joinpath("instructions", f"{name}.md")
+    if not resource.is_file():
+        raise EmendatorError(f"Missing instructions: {name}.md.")
+    text = resource.read_text(encoding="utf-8").strip()
+    if not text:
+        raise EmendatorError(f"Empty instructions: {name}.md.")
+    return text
 
 
 @dataclass(frozen=True)
@@ -14,41 +26,28 @@ class Language:
     name: str
     signature: Callable[[str], tuple]
     encoding: Callable[[bytes], str]
-    project_rules: Callable[[Path], str] = lambda path: ""
+    focus: Callable[[str], Focus | None]
 
     def instructions(self) -> str:
-        directory = files("emendator").joinpath("instructions")
-
-        rule_file = ["general.md"]
-
+        rules = ["general"]
         if self.name == "typescript":
-            rule_file.extend(["javascript.md", "typescript.md"])
-        elif self.name in ("python", "javascript"):
-            rule_file.append(f"{self.name}.md")
-        else:
-            raise EmendatorError(f"Unsupported file {self.name}")
-
-        instructions = []
-
-        for filename in rule_file:
-            resource = directory.joinpath(filename)
-
-            if not resource.is_file():
-                raise EmendatorError(f"Missing instructions: {filename}.")
-
-            rules = resource.read_text(encoding="utf-8").strip()
-
-            if not rules:
-                raise EmendatorError(f"Empty instructions: {filename}.")
-
-            instructions.append(rules)
-
-        return "\n\n".join(instructions)
+            rules.append("javascript")
+        return "\n\n".join(instruction(name) for name in (*rules, self.name))
 
 
-PYTHON = Language("python", python.signature, python.encoding, python.ruff_rules)
-JAVASCRIPT = Language("javascript", javascript.signature, javascript.encoding)
-TYPESCRIPT = Language("typescript", typescript.signature, typescript.encoding)
+PYTHON = Language("python", python.signature, python.encoding, python_edits.focus)
+JAVASCRIPT = Language(
+    "javascript",
+    javascript.signature,
+    javascript.encoding,
+    partial(javascript_edits.focus, grammar=javascript.GRAMMAR),
+)
+TYPESCRIPT = Language(
+    "typescript",
+    typescript.signature,
+    typescript.encoding,
+    partial(javascript_edits.focus, grammar=typescript.GRAMMAR),
+)
 LANGUAGES = {
     ".py": PYTHON,
     ".js": JAVASCRIPT,

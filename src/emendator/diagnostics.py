@@ -1,20 +1,34 @@
-"""Collect every model call of one run and print a table at the end."""
+"""Report attempted model calls without including source or free-form replies."""
 
-from difflib import unified_diff
+from difflib import SequenceMatcher
 from typing import TextIO
 
 from .call import Call
 
-TITLES = ("Step", "Model", "Time", "Loading", "Speed", "Read", "Write", "Context", "Result")
+TITLES = (
+    "Step", "Model", "Time", "Loading", "Speed", "Read", "Write", "Context", "Result"
+)
+
 
 def count_changes(before: str, after: str) -> str:
-    diff = unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=0)
-    lines = list(diff)[2:] #frist two are headers
-    added = sum(line.startswith("+") for line in lines)
-    removed = sum(line.startswith("-") for line in lines)
+    """Count replaced lines as both removals and additions."""
+    diff = SequenceMatcher(None, before.splitlines(), after.splitlines())
+    added = removed = 0
+    for tag, start, end, new_start, new_end in diff.get_opcodes():
+        if tag != "equal":
+            added += new_end - new_start
+            removed += end - start
     return f"lines added: {added}, removed: {removed}"
 
-#hi it's me, this is where I live
+
+def _total(values: list[float | None]) -> str:
+    reported = [value for value in values if value is not None]
+    if not reported:
+        return "-"
+    suffix = " (partial)" if len(reported) < len(values) else ""
+    return f"{sum(reported):.1f} s{suffix}"
+
+
 class Diagnostics:
     def __init__(self) -> None:
         self.calls: list[Call] = []
@@ -24,25 +38,24 @@ class Diagnostics:
         self.calls.append(call)
         return call
 
-    def mark(self, result: str, note: str = "") -> None:
+    def mark(self, result: str) -> None:
         self.calls[-1].result = result
-        self.calls[-1].note = note
+
+    def record_changes(self, before: str, after: str) -> None:
+        self.calls[-1].note = count_changes(before, after)
 
     def show(self, stream: TextIO) -> None:
-        #if model called, print me
         if not self.calls:
             return
         rows = [TITLES, *(call.row() for call in self.calls)]
-        widths = [max(len(cell) for cell in column) for column in zip(*rows)]
-        print("\nDiagnostics (In and Out count tokens)", file=stream)
+        widths = [max(map(len, column)) for column in zip(*rows, strict=True)]
+        print("\nDiagnostics (Read and Write count tokens)", file=stream)
         for row in rows:
-            cells = [cell.ljust(width) for cell, width in zip(row, widths)]
+            cells = [cell.ljust(width) for cell, width in zip(row, widths, strict=True)]
             print("  ".join(cells).rstrip(), file=stream)
-        total = sum(call.seconds for call in self.calls)
-        loading = sum(call.loading for call in self.calls)
-        print(
-            f"Total: {total:.1f} s, {loading:.1f} s of it loading models", file=stream
-        )
+        total = _total([call.seconds for call in self.calls])
+        loading = _total([call.loading for call in self.calls])
+        print(f"Total: {total}  Loading: {loading}", file=stream)
         for call in self.calls:
             if call.note:
-                print(f"- {call.step}: {ascii(call.note)[1:-1]}", file=stream)
+                print(f"- {call.step}: {call.note}", file=stream)

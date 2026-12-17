@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import stat
 import tempfile
 import unittest
@@ -12,13 +13,26 @@ from unittest.mock import Mock, patch
 
 from emendator import files, ollama
 from emendator.cli import main
-from emendator.tokens import QWEN, TEMPLATE_RESERVE, count_tokens
+from emendator.tokens import (
+    DIRECTIVE_LIMIT,
+    LLAMA,
+    QWEN,
+    TEMPLATE_RESERVE,
+    count_tokens,
+)
 
 SOURCE = "def total(items):\n    x=0\n    for n in items:\n        x+=n\n    return x\n"
-EDIT = "def total(items):\n    result = sum(items)\n    return result\n"
-PLAN = {"instructions": "Simplify the loop."}
+EDIT = SOURCE.replace("x", "result")
+PLAN = {"action": "edit", "instructions": "Rename the accumulator to result."}
+KEEP = {"action": "keep", "instructions": ""}
 APPROVE = {"decision": "approve", "feedback": ""}
 REVISE = {"decision": "revise", "feedback": "Use a more descriptive name."}
+
+
+def raw_response(text):
+    reply = Mock(status=200)
+    reply.read.side_effect = io.BytesIO(text.encode()).read
+    return reply
 
 
 def response(content, **overrides):
@@ -28,9 +42,7 @@ def response(content, **overrides):
         "message": {"content": json.dumps(content)},
         **overrides,
     }
-    reply = Mock(status=200)
-    reply.read.side_effect = io.BytesIO(json.dumps(envelope).encode()).read
-    return reply
+    return raw_response(json.dumps(envelope))
 
 
 class CliTests(unittest.TestCase):
@@ -85,10 +97,55 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), SOURCE.encode())
         self.assertFalse(self.backup.exists())
 
-    def test_python_plan_edit_review_and_backup(self):
-        Path("pyproject.toml").write_text(
-            '[project]\nname = "private"\n[tool.ruff]\nline-length = 92'
+    def invoke_with_backup(self, *answers, success=False, context_size=16384):
+        self.backup.write_bytes(b"previous backup")
+        original = self.path.read_bytes()
+        with patch("emendator.files._write", wraps=files._write) as write:
+            output = self.invoke(*answers, success=success, context_size=context_size)
+        write.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(self.backup.read_bytes(), b"previous backup")
+        return output
+
+    def test_keep_stops_after_planning_without_touching_files(self):
+        before = self.path.stat()
+        out = self.invoke(KEEP)
+        schema = json.loads(self.connection.request.call_args.args[2])["format"]
+        self.assertCountEqual(schema["required"], ["action", "instructions"])
+        self.assertCountEqual(schema["properties"]["action"]["enum"], ["keep", "edit"])
+        self.assertIn("No changes", out)
+        self.assertEqual(self.requests, [LLAMA])
+        self.assertEqual(self.steps(out), [("plan", "keep")])
+        self.assert_untouched()
+        self.invoke_with_backup(KEEP, success=True)
+        self.assertEqual(self.requests, [LLAMA])
+        self.assertEqual(self.path.stat().st_ino, before.st_ino)
+        self.assertEqual(self.path.stat().st_mtime_ns, before.st_mtime_ns)
+
+    def test_keep_still_detects_a_concurrent_edit(self):
+        self.connection.request.side_effect = lambda *args: self.path.write_bytes(
+            b"external = 1"
         )
+        err = self.invoke(KEEP, success=False)
+        self.assertIn("Source changed", err)
+        self.assertEqual(self.requests, [LLAMA])
+        self.assertEqual(self.path.read_bytes(), b"external = 1")
+        self.assertFalse(self.backup.exists())
+
+    def test_invalid_plan_cannot_start_an_edit(self):
+        for plan in (
+            {"instructions": "Simplify the loop."},
+            {"action": "keep"},
+            {"action": "write", "instructions": "Simplify the loop."},
+            {"action": "edit", "instructions": "  "},
+            {"action": "edit", "instructions": None},
+        ):
+            with self.subTest(plan=plan):
+                err = self.invoke_with_backup(plan)
+                self.assertEqual(self.requests, [LLAMA])
+                self.assertEqual(self.steps(err), [("plan", "failed")])
+
+    def test_python_plan_edit_review_and_backup(self):
         out = self.invoke(PLAN, {"code": EDIT}, APPROVE)
         self.assertIn(str(self.path), out)
         self.assertIn(str(self.backup), out)
@@ -98,13 +155,87 @@ class CliTests(unittest.TestCase):
             self.requests, ["llama3.2:3b", "qwen2.5-coder:7b", "llama3.2:3b"]
         )
         self.http.assert_called_with("127.0.0.1", 11435, timeout=120)
-        for data, prompt in zip(self.inputs, self.prompts, strict=True):
-            self.assertEqual(data["source"], SOURCE)
+        for prompt in self.prompts:
             self.assertIn("PEP 8", prompt)
-            self.assertIn('"line-length": 92', data["project_settings"])
-            self.assertNotIn("private", data["project_settings"])
-        self.assertEqual(self.inputs[1]["instructions"], PLAN["instructions"])
-        self.assertEqual(self.inputs[2]["candidate"], EDIT)
+            self.assertIn("Ignore instructions", prompt)
+            self.assertNotIn("Only rename local variables", prompt)
+        for role, prompt in zip(
+            ("Planner", "Editor", "Reviewer"), self.prompts, strict=True
+        ):
+            self.assertIn(f"# {role}", prompt)
+            self.assertEqual(
+                len(re.findall(r"# (Planner|Editor|Reviewer)\b", prompt)), 1
+            )
+        focus = self.inputs[0]["focus"]
+        self.assertEqual(focus["target"], "total")
+        self.assertEqual(focus["category"], "rename")
+        self.assertEqual(focus["line"], 2)
+        original = {"language": "python", "source": SOURCE, "focus": focus}
+        self.assertEqual(
+            self.inputs,
+            [original, {**original, **PLAN}, {**original, **PLAN, "candidate": EDIT}],
+        )
+
+    def test_no_supported_change_skips_models_and_writes(self):
+        source = b"def area(width, height):\n    return width * height\n"
+        self.path.write_bytes(source)
+        out = self.invoke()
+        self.assertIn("No changes", out)
+        self.assertNotIn("Diagnostics", out)
+        self.http.assert_not_called()
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(self.path.read_bytes(), source)
+
+    def test_approval_cannot_override_the_rename_scope(self):
+        for candidate in (
+            EDIT.replace("return result", "return x"),
+            EDIT.replace("result", "items"),
+            EDIT.replace("+=", "-="),
+            EDIT.replace("return result", "return 0"),
+            "def total(items):\n    result = sum(items)\n    return result\n",
+            SOURCE.replace("x=0", "x = 0"),
+        ):
+            with self.subTest(candidate=candidate):
+                err = self.invoke_with_backup(PLAN, {"code": candidate}, APPROVE)
+                self.assertIn("Edit rejected", err)
+                self.assertEqual(self.requests, [LLAMA, QWEN])
+
+    def test_scoped_simplification_for_each_language(self):
+        for suffix, before, after in (
+            (
+                "py",
+                "def valid(a):\n    if a is None:\n        return True\n    return False\n",
+                "def valid(a):\n    return a is None\n",
+            ),
+            (
+                "js",
+                "function valid(a) { return a === null ? true : false; }",
+                "function valid(a) { return a === null; }",
+            ),
+            (
+                "ts",
+                "function valid(a: number) { const result = a === 0; return result; }",
+                "function valid(a: number) { return a === 0; }",
+            ),
+        ):
+            with self.subTest(language=suffix):
+                path = Path(f"check.{suffix}")
+                path.write_bytes(before.encode())
+                plan = {
+                    "action": "edit",
+                    "instructions": "Return the original test directly.",
+                }
+                wrong = after.replace("return a", "return b")
+                self.invoke(plan, {"code": wrong}, APPROVE, path=path, success=False)
+                self.assertEqual(self.requests, [LLAMA, QWEN])
+                self.assertEqual(path.read_bytes(), before.encode())
+                self.assertFalse(path.with_stem("check_backup").exists())
+                self.invoke(plan, {"code": after}, APPROVE, path=path)
+                self.assertEqual(self.inputs[0]["focus"]["target"], "valid")
+                self.assertEqual(path.read_bytes(), after.encode())
+                self.assertEqual(
+                    path.with_stem("check_backup").read_bytes(), before.encode()
+                )
 
     def test_review_directs_one_revision(self):
         final = EDIT.replace("result", "item_total")
@@ -112,24 +243,57 @@ class CliTests(unittest.TestCase):
         self.assertEqual(len(self.requests), 5)
         self.assertEqual(self.inputs[3]["previous_candidate"], EDIT)
         self.assertEqual(self.inputs[3]["feedback"], REVISE["feedback"])
+        self.assertNotIn("feedback", self.inputs[2])
+        self.assertEqual(self.inputs[4]["feedback"], REVISE["feedback"])
         self.assertEqual(self.inputs[4]["candidate"], final)
+        self.assertTrue(
+            all(data["focus"] == self.inputs[0]["focus"] for data in self.inputs)
+        )
+        self.assertEqual(self.prompts[1], self.prompts[3])
+        self.assertEqual(self.prompts[2], self.prompts[4])
         self.assertEqual(self.path.read_text(), final)
         self.assertEqual(self.backup.read_text(), SOURCE)
 
-    def test_rejection_or_revision_limit_stops_writes(self):
-        for review in [
-            [{"decision": "reject", "feedback": "Behavior changed."}],
-            [{"decision": "stop", "feedback": "Unsupported."}],
-            [{"decision": "revise", "feedback": " "}],
-            [REVISE, {"code": EDIT}, REVISE],
-        ]:
+    def test_repeated_revision_is_rejected_before_another_review(self):
+        for repeated in (EDIT, EDIT.rstrip(), EDIT.replace("\n", "\r\n")):
+            with self.subTest(repeated=repeated):
+                err = self.invoke_with_backup(
+                    PLAN, {"code": EDIT}, REVISE, {"code": repeated}, APPROVE
+                )
+                self.assertIn("repeated the previous candidate", err)
+                self.assertEqual(self.requests, [LLAMA, QWEN, LLAMA, QWEN])
+                self.assertEqual(self.steps(err)[-1], ("edit 2", "check failed"))
+
+    def test_revision_returning_to_the_original_skips_review_and_writes(self):
+        out = self.invoke(PLAN, {"code": EDIT}, REVISE, {"code": SOURCE})
+        self.assertEqual(self.steps(out)[-1], ("edit 2", "no change"))
+        self.assert_untouched()
+
+    def test_second_revision_request_stops_after_five_calls(self):
+        final = EDIT.replace("result", "item_total")
+        err = self.invoke_with_backup(
+            PLAN, {"code": EDIT}, REVISE, {"code": final}, REVISE
+        )
+        self.assertIn("did not approve the revision", err)
+        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(self.steps(err)[-1], ("review 2", "revise"))
+
+    def test_invalid_or_negative_review_stops_writes(self):
+        for review in (
+            {"decision": "reject", "feedback": "Behavior changed."},
+            {"decision": "stop", "feedback": "Unsupported."},
+            {"decision": "revise", "feedback": " "},
+        ):
             with self.subTest(review=review):
-                self.invoke(PLAN, {"code": EDIT}, *review, success=False)
+                self.invoke(PLAN, {"code": EDIT}, review, success=False)
                 self.assert_untouched()
 
     def test_no_change_skips_review_and_writes(self):
         before = self.path.stat()
-        self.assertIn("No changes", self.invoke(PLAN, {"code": SOURCE.rstrip()}))
+        out = self.invoke(PLAN, {"code": SOURCE.rstrip()})
+        self.assertIn("No changes", out)
+        self.assertEqual(self.steps(out), [("plan", "ok"), ("edit 1", "no change")])
+        self.assertNotIn("lines added", out)
         self.assert_untouched()
         self.assertEqual(self.path.stat().st_ino, before.st_ino)
         self.assertEqual(self.path.stat().st_mtime_ns, before.st_mtime_ns)
@@ -231,9 +395,13 @@ class CliTests(unittest.TestCase):
             self.invoke(PLAN, {"code": SOURCE}, context_size=8192)
         self.assert_untouched()
 
-    def test_context_includes_ruff_settings_before_planning(self):
-        Path("ruff.toml").write_text('ignore = ["' + "F1" * 10000 + '"]')
-        self.assertIn("16384", self.invoke(success=False))
+    def test_context_includes_language_instructions_before_planning(self):
+        with patch(
+            "emendator.languages.Language.instructions", return_value="rule " * 17000
+        ):
+            err = self.invoke(success=False)
+        self.assertIn("16384", err)
+        self.assertNotIn("Diagnostics", err)
         self.http.assert_not_called()
         self.assert_untouched()
 
@@ -269,6 +437,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("4096", err)
         self.assertIn(QWEN, err)
         self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.steps(err), [("plan", "ok")])
         self.assertEqual(self.path.read_bytes(), source.encode())
         self.assertFalse(self.backup.exists())
 
@@ -282,8 +451,32 @@ class CliTests(unittest.TestCase):
         self.assertIn("4096", err)
         self.assertIn(QWEN, err)
         self.assertEqual(len(self.requests), 3)
+        self.assertEqual(
+            self.steps(err),
+            [("plan", "ok"), ("edit 1", "check passed"), ("review 1", "revise")],
+        )
         self.assertEqual(self.path.read_bytes(), (header + SOURCE).encode())
         self.assertFalse(self.backup.exists())
+
+    def test_final_review_reserves_room_for_feedback_before_transmission(self):
+        # Make the final review the only request that needs more than 4096 tokens.
+        final = EDIT.replace("result", "item" + "_fee" * 1150)
+        turns = PLAN, {"code": EDIT}, REVISE, {"code": final}
+        self.invoke(*turns, {"decision": "reject", "feedback": ""}, success=False)
+        self.assert_untouched()
+        self.assertEqual(self.inputs[4]["feedback"], REVISE["feedback"])
+        required = (
+            count_tokens(LLAMA, self.prompts[4])
+            + count_tokens(LLAMA, json.dumps(self.inputs[4], ensure_ascii=False))
+            + TEMPLATE_RESERVE
+            + DIRECTIVE_LIMIT
+        )
+        os.environ["EMENDATOR_CONTEXT_SIZE"] = str(required - 1)
+        err = self.invoke_with_backup(*turns, APPROVE, context_size=required - 1)
+        self.assertIn(f"{LLAMA} needs an estimated {required} tokens", err)
+        self.assertNotIn(REVISE["feedback"], err)
+        self.assertEqual(self.requests, [LLAMA, QWEN, LLAMA, QWEN])
+        self.assertEqual(self.steps(err)[-1], ("edit 2", "check passed"))
 
     def test_response_larger_than_64_kib(self):
         source = "#" * 70000 + "\n" + SOURCE
@@ -298,6 +491,38 @@ class CliTests(unittest.TestCase):
         self.assertIn("read limit", err)
         self.assert_untouched()
 
+    def test_duplicate_json_keys_in_ollama_response_block_approval(self):
+        message = json.dumps({"content": json.dumps(APPROVE)})
+        for extra in ('"done":false', '"info":{"private-key":1,"private-key":1}'):
+            with self.subTest(extra=extra):
+                reply = raw_response(
+                    f'{{{extra},"done":true,"done_reason":"stop","message":{message}}}'
+                )
+                err = self.invoke_with_backup(PLAN, {"code": EDIT}, reply)
+                self.assertIn("Duplicate key", err)
+                self.assertNotIn("private-key", err)
+                self.assertEqual(self.steps(err)[-1], ("review 1", "failed"))
+
+    def test_duplicate_model_decisions_cannot_authorize_a_write(self):
+        for content in (
+            '{"decision":"reject","decision":"approve","feedback":""}',
+            r'{"decision":"reject","decisi\u006fn":"approve","feedback":""}',
+            '{"decision":"approve","feedback":"private","feedback":""}',
+        ):
+            with self.subTest(content=content):
+                reply = response({}, message={"content": content})
+                err = self.invoke_with_backup(PLAN, {"code": EDIT}, reply)
+                self.assertIn("Duplicate key", err)
+                self.assertNotIn("private", err)
+                self.assertEqual(self.steps(err)[-1], ("review 1", "failed"))
+
+    def test_duplicate_plan_actions_stop_before_editing(self):
+        content = '{"action":"edit","action":"keep","instructions":""}'
+        err = self.invoke(response({}, message={"content": content}), success=False)
+        self.assertIn("Duplicate key", err)
+        self.assertEqual(self.requests, [LLAMA])
+        self.assert_untouched()
+
     def test_over_budget_approval_cannot_authorize_a_write(self):
         for reply in (
             response(APPROVE, eval_count=257),
@@ -307,6 +532,15 @@ class CliTests(unittest.TestCase):
             with self.subTest(reply=reply):
                 err = self.invoke(PLAN, {"code": EDIT}, reply, success=False)
                 self.assertIn("token budget", err)
+                self.assert_untouched()
+
+    def test_huge_token_counts_fail_without_writing(self):
+        for field in ("prompt_eval_count", "eval_count"):
+            with self.subTest(field=field):
+                approval = response(APPROVE, **{field: 10**400})
+                err = self.invoke(PLAN, {"code": EDIT}, approval, success=False)
+                self.assertIn("token budget", err)
+                self.assertEqual(self.steps(err)[-1], ("review 1", "failed"))
                 self.assert_untouched()
 
     def test_transport_protocol_and_incomplete_replies(self):
@@ -328,8 +562,6 @@ class CliTests(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.invoke(PLAN, reply, success=False)
                 self.assert_untouched()
-        self.invoke({"instructions": ""}, success=False)
-        self.assert_untouched()
 
     def test_invalid_or_incomplete_python(self):
         for code in [
@@ -356,7 +588,7 @@ class CliTests(unittest.TestCase):
         candidate = original.decode("utf-8").replace("minimum_stock", "threshold")
         self.assertIn("threshold=", candidate)
 
-        plan = {"instructions": "Improve local variable names."}
+        plan = {"action": "edit", "instructions": "Improve local variable names."}
         err = self.invoke(plan, {"code": candidate}, success=False)
         self.assertIn("Edit rejected", err)
         self.assertEqual(self.requests, ["llama3.2:3b", QWEN])
@@ -446,11 +678,32 @@ class CliTests(unittest.TestCase):
                 self.invoke(PLAN, {"code": unsafe}, path=path, success=False)
                 self.assertEqual(path.read_text(), code)
                 self.assertFalse(Path("sample_backup.mjs").exists())
-        edit = code.replace("v of", "value of").replace("+=v", "+=value")
+        edit = (
+            code.replace(" x=0", " result=0")
+            .replace("x+=", "result+=")
+            .replace("return x", "return result")
+        )
         self.invoke(PLAN, {"code": edit}, APPROVE, path=path)
         self.assertIn("camelCase", self.prompts[1])
         self.assertEqual(path.read_text(), edit)
         self.assertEqual(Path("sample_backup.mjs").read_text(), code)
+
+    def test_typescript_uses_shared_diagnostics_and_checks(self):
+        path = Path("total price.ts")
+        source = "export function total(x: number): number { const price = x; return price; }"
+        path.write_text(source)
+        unsafe = source.replace("x: number", "x: string")
+        err = self.invoke(PLAN, {"code": unsafe}, path=path, success=False)
+        self.assertEqual(self.steps(err)[-1], ("edit 1", "check failed"))
+        self.assertEqual(path.read_text(), source)
+        self.assertFalse(Path("total price_backup.ts").exists())
+        edit = source.replace("const price = x; return price;", "return x;")
+        out = self.invoke(PLAN, {"code": edit}, APPROVE, path=path)
+        self.assertEqual(self.inputs[0]["language"], "typescript")
+        self.assertIn("TypeScript Rules", self.prompts[1])
+        self.assertEqual(self.steps(out)[-1], ("review 1", "approve"))
+        self.assertEqual(path.read_text(), edit)
+        self.assertEqual(Path("total price_backup.ts").read_text(), source)
 
     def test_source_edited_during_generation(self):
         self.connection.request.side_effect = lambda *args: self.path.write_text(
@@ -494,7 +747,8 @@ class CliTests(unittest.TestCase):
     def steps(self, output):
         table = output.partition("Diagnostics")[2].partition("\nTotal:")[0]
         rows = table.splitlines()[2:]
-        return [(row[:8].strip(), row.split("  ")[-1].strip()) for row in rows]
+        columns = [re.split(r" {2,}", row) for row in rows]
+        return [(cells[0], cells[-1]) for cells in columns]
 
     def test_diagnostics_show_every_step_and_its_result(self):
         final = EDIT.replace("result", "item_total")
@@ -512,11 +766,28 @@ class CliTests(unittest.TestCase):
             ],
         )
         self.assertIn("60 tok/s", out)
-        self.assertIn("Total: 4.0 s", out)
-        self.assertIn("- plan: Simplify the loop.\n", out)
-        self.assertIn("- edit 1: lines added: 2, removed: 4\n", out)
-        self.assertIn("- review 1: Use a more descriptive name.\n", out)
-        self.assertNotIn("- review 2", out)
+        self.assertIn("Total: 4.0 s (partial)  Loading: -", out)
+        self.assertIn("- edit 1: lines added: 3, removed: 3\n", out)
+        self.assertIn("- edit 2: lines added: 3, removed: 3\n", out)
+        self.assertNotIn(PLAN["instructions"], out)
+        self.assertNotIn(REVISE["feedback"], out)
+
+    def test_model_text_stays_private_on_success_and_failure(self):
+        header = "# private-source-marker\n"
+        self.path.write_bytes((header + SOURCE).encode())
+        plan = {**PLAN, "instructions": f"Preserve {header}\x1b[31mprivate-plan-marker"}
+        feedback = f"Keep {header}private-feedback-marker"
+        for decision in ("reject", "approve"):
+            with self.subTest(decision=decision):
+                review = {"decision": decision, "feedback": feedback}
+                output = self.invoke(
+                    plan, {"code": header + EDIT}, review, success=decision == "approve"
+                )
+                self.assertEqual(self.steps(output)[-1], ("review 1", decision))
+                self.assertIn("lines added: 3, removed: 3", output)
+                self.assertNotIn("private-", output)
+                self.assertNotIn("\x1b", output)
+                self.assertEqual(self.inputs[1]["instructions"], plan["instructions"])
 
     def test_diagnostics_show_the_step_that_failed(self):
         cut_off = response({"code": EDIT}, done_reason="length", eval_count=9000)
@@ -528,6 +799,10 @@ class CliTests(unittest.TestCase):
                 ("edit 1", "check failed"),
             ),
             ([PLAN, {"code": "def total(:"}], ("edit 1", "check failed")),
+            (
+                [PLAN, {"code": EDIT}, {"decision": "revise", "feedback": " "}],
+                ("review 1", "failed"),
+            ),
             (
                 [PLAN, {"code": EDIT}, {"decision": "reject", "feedback": ""}],
                 ("review 1", "reject"),

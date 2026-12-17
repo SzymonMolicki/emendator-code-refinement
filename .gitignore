@@ -1,10 +1,12 @@
 .env
 .venv/
 .idea/
+.DS_Store
+.vscode/settings.json
+.VSCodeCounter/
 __pycache__/
 *.py[cod]
 *.egg-info/
 build/
 dist/
-.ruff_cache/
 .pytest_cache/

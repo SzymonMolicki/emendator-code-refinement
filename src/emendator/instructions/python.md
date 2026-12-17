@@ -1,12 +1,7 @@
 # Python Rules
 
-Follow PEP 8 and supplied Ruff settings.
-Use descriptive snake_case local variables.
-Preserve numeric semantics, types, exceptions, comments,
-docstrings, imports, module statements, and signatures.
-Keep parameter names. Avoid new dependencies.
-
-Check mutable defaults, shared state, bare except,
-unsafe eval/exec, missing awaits, resource cleanup,
-None handling, iterator exhaustion, and unsafe mutation.
-Prefer appropriate collections and readable Python idioms.
+Follow PEP 8 and use descriptive snake_case local names.
+Keep annotations, decorators, docstrings, closures and generator behavior.
+Preserve truth conversion, iterator consumption, object identity and mutation.
+Keep arithmetic operators exactly as written, including augmented assignments.
+Do not replace loops with built-ins or assume custom comparisons return bool.

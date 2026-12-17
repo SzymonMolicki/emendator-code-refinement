@@ -1,8 +1,5 @@
 # TypeScript Rules
 
-Preserve runtime behavior, public types, and compiler settings.
-Avoid unnecessary any, unchecked assertions, non-null assertions,
-and unjustified ts-ignore or ts-nocheck.
-Check inference, generics, union narrowing, null safety,
-runtime validation, readonly contracts, and return types.
-Reuse compatible types and avoid unnecessary type complexity.
+Keep annotations, generic constraints, inference, narrowing, optional
+properties, nullability and readonly contracts intact.
+Do not introduce any, type assertions, non-null assertions or compiler suppressions.
