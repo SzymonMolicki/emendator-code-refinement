@@ -16,11 +16,6 @@ desktop app or in the terminal.
 _The expected result for [`examples/access.py`](examples/access.py): four functions
 become simpler and the file on disk stays unchanged until you choose Apply._
 
-**Contents:** [Example](#example) · [Quick start](#quick-start) ·
-[Example files](#example-files) · [What it can change](#what-it-can-change) ·
-[How it works](#how-it-works) · [Desktop app](#desktop-app) · [Terminal](#terminal) ·
-[Configuration](#configuration) · [Limits](#limits) · [Development](#development)
-
 ## Example
 
 Before, from [`examples/warehouse.py`](examples/warehouse.py):
