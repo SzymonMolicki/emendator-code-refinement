@@ -9,7 +9,7 @@ class FocusTests(unittest.TestCase):
     def check(self, language, category, source, expected, *invalid):
         focus = language.focus(source)
         self.assertIsNotNone(focus)
-        self.assertEqual(focus.category, category)
+        self.assertEqual([c.category for c in focus.changes], [category])
         self.assertEqual(language.signature(source), language.signature(expected))
         self.assertTrue(focus.accepts(expected))
         for candidate in invalid:
@@ -148,3 +148,172 @@ class FocusTests(unittest.TestCase):
         ):
             with self.subTest(language=lang.name):
                 self.assertIsNone(lang.focus(source))
+
+    def test_multiple_renames_are_distinct_within_each_scope(self):
+        for language, before in [
+            (
+                PYTHON,
+                "def cost(price):\n    x = price + 1\n    y = x * 2\n    return y - x\n",
+            ),
+            (JAVASCRIPT, "function cost(price){let x=price+1;let y=x*2;return y-x;}\n"),
+            (
+                TYPESCRIPT,
+                "function cost(price:number){let x=price+1;let y=x*2;return y-x;}\n",
+            ),
+        ]:
+            with self.subTest(language=language.name):
+                source = before + before.replace("cost", "fee")
+                focus = language.focus(source)
+                self.assertEqual(len(focus.changes), 4)
+                after = source.replace("x", "base").replace("y", "gross")
+                self.assertTrue(focus.accepts(after))
+                self.assertTrue(focus.accepts(after.replace("gross", "doubled")))
+                self.assertFalse(focus.accepts(after.replace("gross", "base")))
+                self.assertFalse(focus.accepts(after.replace("gross", "price")))
+                self.assertFalse(focus.accepts(after.replace("gross", "y", 1)))
+                self.assertFalse(focus.accepts(after.replace("base", "gross", 1)))
+
+    def test_mixed_guard_variants_in_separate_functions(self):
+        fn = "function f(a,b){if(a){if(b>0){return 1;}else{return 0;}}else{return 0;}}"
+        source = fn + fn.replace("function f", "function g")
+        after = (
+            "function f(a,b){if(a && b>0){return 1;}else{return 0;}}"
+            "function g(a,b){if(a && b>0){return 1;}return 0;}"
+        )
+        focus = JAVASCRIPT.focus(source)
+        self.assertTrue(focus.accepts(after))
+        self.assertFalse(focus.accepts(after.replace("&&", "||", 1)))
+
+    def test_python_default_and_local_with_same_spelling(self):
+        before = "def fee(value=x):\n    x = value * 2\n    return x + 1\n"
+        after = before.replace("x =", "rate =").replace("return x", "return rate")
+        self.check(
+            PYTHON, "rename", before, after, after.replace("value=x", "value=rate")
+        )
+
+    def test_nested_function_before_outer_simplification(self):
+        before = (
+            "function outer(flag){function inner(){const x = read();return x;}"
+            "return flag === 1 ? true : false;}"
+        )
+        after = (
+            "function outer(flag){function inner(){return read();}return flag === 1;}"
+        )
+        for language in (JAVASCRIPT, TYPESCRIPT):
+            focus = language.focus(before)
+            self.assertEqual(len(focus.changes), 2)
+            self.assertTrue(focus.accepts(after))
+            self.assertFalse(focus.accepts(after.replace("read()", "read(1)")))
+
+    def test_merge_guards_preserves_short_circuit_order(self):
+        before = "def fee():\n    if first():\n        return 0\n    if second():\n        return 0\n    return 3\n"
+        after = (
+            "def fee():\n    if first() or second():\n        return 0\n    return 3\n"
+        )
+        self.check(
+            PYTHON,
+            "merge_guards",
+            before,
+            after,
+            after.replace("first() or second()", "second() or first()"),
+            after.replace("or", "and"),
+        )
+        self.assertIsNone(PYTHON.focus(before.replace("return 0", "return False", 1)))
+        before = (
+            "function fee(){if(first()){return 0;}if(second()){return 0;}return 3;}"
+        )
+        after = "function fee(){if(first() || second()){return 0;}return 3;}"
+        for language in (JAVASCRIPT, TYPESCRIPT):
+            self.check(
+                language,
+                "merge_guards",
+                before,
+                after,
+                after.replace("first() || second()", "second() || first()"),
+                after.replace("||", "&&"),
+            )
+            self.assertIsNone(language.focus(before.replace("return 0", "return 1", 1)))
+
+    def test_negation_preserves_comparison_semantics(self):
+        self.check(
+            PYTHON,
+            "negate_condition",
+            "def f(a):\n    if a < 0:\n        return False\n    return True\n",
+            "def f(a):\n    return not a < 0\n",
+            "def f(a):\n    return a >= 0\n",
+        )
+        self.check(
+            PYTHON,
+            "negate_condition",
+            "def f(a):\n    return False if a in items else True\n",
+            "def f(a):\n    return a not in items\n",
+            "def f(a):\n    return a is not items\n",
+        )
+        for language in (JAVASCRIPT, TYPESCRIPT):
+            self.check(
+                language,
+                "negate_condition",
+                "function f(a){if(a<0){return false;}return true;}",
+                "function f(a){return !(a<0);}",
+                "function f(a){return a>=0;}",
+            )
+            self.check(
+                language,
+                "negate_condition",
+                "function f(a){return a===null?false:true;}",
+                "function f(a){return a!==null;}",
+                "function f(a){return a!=null;}",
+            )
+
+    def test_loop_changes_work_together_and_preserve_iteration(self):
+        before = (
+            "def f(items):\n    for item in items:\n        if skip(item):\n"
+            "            continue\n        else:\n            use(item)\n"
+            "        continue\n    else:\n        finish()\n"
+        )
+        after = before.replace(
+            "        else:\n            use(item)\n        continue",
+            "        use(item)",
+        )
+        js = "function f(items){for(const item of items){if(skip(item)){continue;}else{use(item);}continue;}}"
+        flat = js.replace("else{use(item);}continue;", "use(item);")
+        for language, original, expected in [
+            (PYTHON, before, after),
+            (JAVASCRIPT, js, flat),
+            (TYPESCRIPT, js, flat),
+        ]:
+            with self.subTest(language=language.name):
+                focus = language.focus(original)
+                self.assertEqual(
+                    [c.category for c in focus.changes],
+                    ["flatten_loop", "remove_continue"],
+                )
+                self.assertTrue(focus.accepts(expected))
+                self.assertFalse(focus.accepts(expected.replace("continue", "break")))
+                self.assertFalse(
+                    focus.accepts(expected.replace("use(item)", "use(items)"))
+                )
+                self.assertFalse(focus.accepts(original))
+
+    def test_ignore_required_jumps_and_block_scoped_declarations(self):
+        for code in (
+            "def f(items):\n    for item in items:\n        continue\n",
+            "def f():\n    while ready():\n        if skip():\n            continue\n        use()\n",
+        ):
+            self.assertIsNone(PYTHON.focus(code))
+        for language in (JAVASCRIPT, TYPESCRIPT):
+            for code in (
+                "function f(){while(ready()){continue;}}",
+                "function f(){outer:while(ready()){use();continue outer;}}",
+                "function f(){while(ready()){if(skip()){continue;}else{let local = read();}}}",
+            ):
+                self.assertIsNone(language.focus(code))
+
+    def test_moved_expression_cannot_absorb_the_next_statement(self):
+        before = (
+            "function f(){while(ready()){if(skip()){continue;}else{use()}(next)();}}"
+        )
+        after = before.replace("else{use()}", "use();")
+        self.check(
+            JAVASCRIPT, "flatten_loop", before, after, after.replace("use();", "use()")
+        )

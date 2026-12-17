@@ -25,19 +25,25 @@ def count_tokens(model: str, text: str) -> int:
 
 
 def reply_limit(
-    model: str, context_size: int, system: str, user: str, *, source: str | None
+    model: str,
+    context_size: int,
+    system: str,
+    user: str,
+    *,
+    source: str | None,
+    changes: int = 1,
 ) -> int:
     """Reserve the chat template and enough output for a complete JSON reply."""
     prompt = count_tokens(model, system) + count_tokens(model, user)
     available = context_size - prompt - TEMPLATE_RESERVE
-    minimum = DIRECTIVE_LIMIT
+    minimum = DIRECTIVE_LIMIT + 64 * (changes - 1)
     if source is not None:
         replacement = json.dumps({"code": source}, ensure_ascii=False)
-        minimum = count_tokens(model, replacement) + EDIT_HEADROOM
+        minimum = count_tokens(model, replacement) + EDIT_HEADROOM + 32 * (changes - 1)
     if available < minimum:
         required = prompt + TEMPLATE_RESERVE + minimum
         raise EmendatorError(
             f"{model} needs an estimated {required} tokens including the reply "
             f"and template reserve. The configured context is {context_size} tokens."
         )
-    return available if source is not None else DIRECTIVE_LIMIT
+    return available if source is not None else minimum

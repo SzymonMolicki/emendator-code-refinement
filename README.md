@@ -1,7 +1,7 @@
 # Emendator
 
-Emendator refactors one function at a time using local Ollama models. Llama plans
-and reviews the change. Qwen returns a complete replacement for the source file.
+Emendator refactors one source file at a time using local Ollama models. Llama plans
+and reviews the changes. Qwen returns a complete replacement for the source file.
 The CLI applies approved changes immediately. The optional [desktop app](#desktop-app)
 lets you review the differences first.
 
@@ -12,27 +12,48 @@ request must fit the selected model's token budget, including the reply.
 
 ## How changes are approved
 
-Emendator first checks the source locally. It looks for a specific change it
-can verify, such as returning a temporary variable's initializer directly,
-removing an unnecessary `else` after a return, simplifying a boolean expression
-or renaming an unclear local. It prioritizes simplifications over renames.
-If it finds no supported change, it leaves the file alone without contacting
-Ollama. This does not mean the file has no other opportunities for improvement.
+Emendator scans functions and methods across the file for changes it can
+verify. One run can rename several locals, inline a single-use temporary,
+remove an unnecessary `else` and simplify boolean returns in different
+functions. It can also combine edits within the same function. The desktop
+app shows one combined diff. Applying it or running the CLI creates one
+backup of the original and replaces the file once.
 
-Llama receives the original source, the function, line, category and scope
-of the proposed change. It chooses `keep` or `edit`. With `keep`, the run
-ends after one request. The source and any existing backup stay untouched.
-With `edit`, Qwen follows Llama's instructions and returns the complete file.
-An identical result also ends the run without writing.
+The supported patterns are listed in [the workflow guide](docs/workflow.md).
+If none match, the run ends locally. Other improvements may still be possible.
+The full file and plan must fit the configured context. Emendator never
+silently drops later functions to fit.
 
-Before review, Emendator checks the whole candidate against the expected
-syntax tree for that change. For example, a rename must update all references
-without changing a calculation. Llama reviews each candidate that passes
-and can ask for one revision. Qwen receives the previous candidate and feedback, and Llama
-checks the revision against that feedback. The run stops without saving if
-Qwen repeats its proposal, Llama requests another revision or a JSON key
-appears twice in the same object from Ollama or a model. Only an explicit
-`approve` allows a changed file to be applied.
+Llama receives the original source and an ordered list of changes. It chooses
+`keep` to leave the entire file alone or `edit` with one instruction per
+change. Qwen returns a complete file. An identical result ends the run
+without writing. A partial edit, a name collision or an unexpected change
+to the syntax tree blocks the entire proposal before review.
+
+Llama reviews the combined result and can request one revision. Qwen
+receives the previous candidate and feedback, and Llama checks the revision
+against that feedback. The run stops without saving if Qwen repeats its
+proposal, Llama requests another revision or a JSON key appears twice in
+the same object from Ollama or a model. Only an explicit `approve` allows
+a changed file to be applied.
+
+## Try a multi-function example
+
+Open [shipping.py](examples/shipping.py), [shipping.js](examples/shipping.js)
+or [shipping.ts](examples/shipping.ts) in the desktop app and choose **Refine code**.
+You can inspect the diff without applying it. For CLI tests, use a disposable
+copy as shown in the setup commands below.
+
+All three files contain the same five functions. Look for these changes
+in a complete proposal.
+
+| Python | JavaScript and TypeScript | Expected result |
+| --- | --- | --- |
+| `shipping_fee` | `shippingFee` | Combine the two checks for nonpositive inputs in their original order. |
+| `has_tracking` | `hasTracking` | Return the non-null test directly. |
+| `packed_weight` | `packedWeight` | Keep the conditional `continue` and move the addition out of the `else`. |
+| `handling_fee` | `handlingFee` | Remove the trailing unconditional `continue`. |
+| `final_price` | `finalPrice` | Leave this control function unchanged. |
 
 ## Requirements
 
