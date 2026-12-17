@@ -96,12 +96,10 @@ not change it.
 Each set has the same functions in all three languages. The last function in every
 file is already clear and should stay unchanged.
 
-| Files                                                                                               | What to look for                                                              | Changes |
-| --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ------- |
-| `shipping` [py](examples/shipping.py) · [js](examples/shipping.js) · [ts](examples/shipping.ts)     | Repeated checks, an inverted condition and unnecessary `continue` and `else`  | 4       |
-| `access` [py](examples/access.py) · [js](examples/access.js) · [ts](examples/access.ts)             | Conditions that return true or false the long way, and nested `if` statements | 4       |
-| `invoice` [py](examples/invoice.py) · [js](examples/invoice.js) · [ts](examples/invoice.ts)         | Unclear names and variables that are returned straight away                   | 5       |
-| `warehouse` [py](examples/warehouse.py) · [js](examples/warehouse.js) · [ts](examples/warehouse.ts) | Several changes inside the same function                                      | 6       |
+| Files                                                                                           | What to look for                                                             | Changes |
+| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------- |
+| `shipping` [py](examples/shipping.py) · [js](examples/shipping.js) · [ts](examples/shipping.ts) | Repeated checks, an inverted condition and unnecessary `continue` and `else` | 4       |
+| `invoice` [py](examples/invoice.py) · [js](examples/invoice.js) · [ts](examples/invoice.ts)     | Unclear names and variables that are returned straight away                  | 5       |
 
 The names that the models choose can differ from run to run. More changes in one file
 also give the models more chances to make a mistake, so `warehouse` is the hardest set.
