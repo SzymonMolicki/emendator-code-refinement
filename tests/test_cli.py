@@ -87,9 +87,6 @@ class CliTests(unittest.TestCase):
         self.assertFalse(self.backup.exists())
 
     def test_python_plan_edit_review_and_backup(self):
-        Path("pyproject.toml").write_text(
-            '[project]\nname = "private"\n[tool.ruff]\nline-length = 92'
-        )
         out = self.invoke(PLAN, {"code": EDIT}, APPROVE)
         self.assertIn(str(self.path), out)
         self.assertIn(str(self.backup), out)
@@ -99,13 +96,13 @@ class CliTests(unittest.TestCase):
             self.requests, ["llama3.2:3b", "qwen2.5-coder:7b", "llama3.2:3b"]
         )
         self.http.assert_called_with("127.0.0.1", 11435, timeout=120)
-        for data, prompt in zip(self.inputs, self.prompts, strict=True):
-            self.assertEqual(data["source"], SOURCE)
+        for prompt in self.prompts:
             self.assertIn("PEP 8", prompt)
-            self.assertIn('"line-length": 92', data["project_settings"])
-            self.assertNotIn("private", data["project_settings"])
-        self.assertEqual(self.inputs[1]["instructions"], PLAN["instructions"])
-        self.assertEqual(self.inputs[2]["candidate"], EDIT)
+        original = {"language": "python", "source": SOURCE}
+        self.assertEqual(
+            self.inputs,
+            [original, {**original, **PLAN}, {**original, **PLAN, "candidate": EDIT}],
+        )
 
     def test_review_directs_one_revision(self):
         final = EDIT.replace("result", "item_total")
@@ -235,9 +232,11 @@ class CliTests(unittest.TestCase):
             self.invoke(PLAN, {"code": SOURCE}, context_size=8192)
         self.assert_untouched()
 
-    def test_context_includes_ruff_settings_before_planning(self):
-        Path("ruff.toml").write_text('ignore = ["' + "F1" * 10000 + '"]')
-        err = self.invoke(success=False)
+    def test_context_includes_language_instructions_before_planning(self):
+        with patch(
+            "emendator.languages.Language.instructions", return_value="rule " * 17000
+        ):
+            err = self.invoke(success=False)
         self.assertIn("16384", err)
         self.assertNotIn("Diagnostics", err)
         self.http.assert_not_called()

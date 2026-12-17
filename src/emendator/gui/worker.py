@@ -35,7 +35,7 @@ class Job:
             RecursionError,
         ) as exc:
             self.results.put(str(exc) or type(exc).__name__)
-        except Exception:  # noqa: BLE001 - resolve the job without logging input data
+        except Exception:
             self.results.put("Refinement failed unexpectedly. The source is unchanged.")
         else:
             self.results.put(result)

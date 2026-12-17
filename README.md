@@ -43,10 +43,10 @@ in `splintr-rs`. After upgrading, rerun `python -m pip install -e .` in your
 environment to install this dependency. No tokenizer download is needed at
 runtime.
 
-The budget includes the full instructions, source, applicable Ruff settings,
-chat template allowance and response. A revision also needs space for the
-previous candidate and feedback. If a step would exceed the budget, the CLI
-reports the estimated requirement and configured limit without saving changes.
+The budget includes the full instructions, source, chat template allowance
+and response. A revision also needs space for the previous candidate and
+feedback. If a step would exceed the budget, the CLI reports the estimated
+requirement and configured limit without saving changes.
 A separate 1 MiB read limit protects against accidentally selecting a huge file.
 
 ## Windows (PowerShell)
@@ -131,6 +131,12 @@ the activated environment. Use a disposable copy when trying **Apply**.
    **Apply** is available only for files opened from disk. It preserves the
    original as `<stem>_backup<suffix>` before replacing it. An existing backup
    or concurrent edit blocks replacement.
+
+The app asks before discarding typed, pasted or detached code when you clear
+the editor, open or drop another file, or close the window. **Cancel** is the
+default and preserves your input and undo history. Choose **Discard** to
+continue. Copying or exporting a refined result leaves the original input
+in the editor.
 
 Use the sun or moon button to switch themes. Keyboard shortcuts include
 Ctrl+O to open a file, Ctrl+Enter to refine and Esc to cancel or go back.

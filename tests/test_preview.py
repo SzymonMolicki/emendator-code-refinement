@@ -45,17 +45,13 @@ class PreviewTests(unittest.TestCase):
             reply(decision="approve", feedback=""),
         ]
 
-    def test_preview_keeps_the_loaded_snapshot_and_reads_nearby_rules(self):
+    def test_preview_keeps_the_loaded_snapshot(self):
         path = Path("folder with spaces/bill.py")
         path.parent.mkdir()
-        path.with_name("ruff.toml").write_text("line-length = 92")
         raw = BEFORE.replace("\n", "\r\n").encode("utf-8-sig")
         path.write_bytes(raw)
         original = Snapshot.load(path, PYTHON)
         result = propose(original, PYTHON, Diagnostics())
-        self.assertIn(
-            "line-length", self.post.call_args.args[1]["messages"][1]["content"]
-        )
         self.assertEqual(result.code, AFTER)
         self.assertEqual(result.raw, AFTER.replace("\n", "\r\n").encode("utf-8-sig"))
         self.assertEqual(path.read_bytes(), raw)
@@ -64,6 +60,14 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(result.apply(), backup)
         self.assertEqual(backup.read_bytes(), raw)
         self.assertEqual(path.read_bytes(), result.raw)
+
+    def test_preview_ignores_invalid_project_configuration(self):
+        path = Path("bill.py")
+        path.write_bytes(BEFORE.encode())
+        Path("pyproject.toml").write_text("[broken")
+        result = propose(Snapshot.load(path, PYTHON), PYTHON, Diagnostics())
+        self.assertEqual(result.code, AFTER)
+        self.assertEqual(path.read_bytes(), BEFORE.encode())
 
     def test_paste_is_in_memory_and_cannot_apply(self):
         original = Source.from_text(BEFORE, PYTHON)

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QMainWindow,
+    QMessageBox,
     QProgressBar,
     QSizePolicy,
     QStackedWidget,
@@ -223,7 +224,21 @@ class MainWindow(QMainWindow):
             info += f"  ·  {file.encoding.upper()}  ·  {ending}  ·  Read only"
         self.details.setText(info)
 
+    def _confirm_discard(self) -> bool:
+        if self.snapshot is not None or self.editor.document().isEmpty():
+            return True
+        choice = QMessageBox.warning(
+            self,
+            "Unsaved code",
+            "Discard the code in the input editor? This cannot be undone.",
+            QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return choice == QMessageBox.StandardButton.Discard
+
     def reset(self):
+        if not self._confirm_discard():
+            return
         self.snapshot = None
         self.filename.clear()
         self.filename.setToolTip("")
@@ -255,16 +270,18 @@ class MainWindow(QMainWindow):
         if name:
             self.open_path(Path(name))
 
-    def open_path(self, path: Path):
+    def open_path(self, path: Path) -> bool:
         if self.job or self.pages.currentWidget() is self.review:
-            return
+            return False
         try:
             path = path.absolute()
             language = for_path(path)
             file = Snapshot.load(path, language)
         except (EmendatorError, OSError, ValueError, LookupError) as exc:
             self.notify(str(exc), error=True)
-            return
+            return False
+        if not self._confirm_discard():
+            return False
         self.snapshot = file
         self.filename.setText(path.name)
         self.filename.setToolTip(str(path))
@@ -272,6 +289,7 @@ class MainWindow(QMainWindow):
         self.editor.setReadOnly(True)
         self.editor.setPlainText(file.source)
         self._changed()
+        return True
 
     def _dropped_file(self, event) -> Path | None:
         urls = event.mimeData().urls()
@@ -293,8 +311,8 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, event):
         path = self._dropped_file(event)
-        if path is not None:
-            self.open_path(path)
+        if path is not None and not self.open_path(path):
+            event.ignore()
 
     def _busy(self, job: Job | None):
         self.job = job
@@ -328,6 +346,9 @@ class MainWindow(QMainWindow):
             self.notify("Cancelled. No changes were saved.")
 
     def closeEvent(self, event):
+        if not self._confirm_discard():
+            event.ignore()
+            return
         self.cancel()
         super().closeEvent(event)
 

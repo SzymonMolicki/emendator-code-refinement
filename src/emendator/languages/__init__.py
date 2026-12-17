@@ -14,7 +14,6 @@ class Language:
     name: str
     signature: Callable[[str], tuple]
     encoding: Callable[[bytes], str]
-    project_rules: Callable[[Path], str] = lambda path: ""
 
     def instructions(self) -> str:
         directory = files("emendator").joinpath("instructions")
@@ -46,7 +45,7 @@ class Language:
         return "\n\n".join(instructions)
 
 
-PYTHON = Language("python", python.signature, python.encoding, python.ruff_rules)
+PYTHON = Language("python", python.signature, python.encoding)
 JAVASCRIPT = Language("javascript", javascript.signature, javascript.encoding)
 TYPESCRIPT = Language("typescript", typescript.signature, typescript.encoding)
 LANGUAGES = {

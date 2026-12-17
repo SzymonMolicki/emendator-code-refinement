@@ -2,10 +2,7 @@
 
 import ast
 import io
-import json
 import tokenize
-import tomllib
-from pathlib import Path
 
 from .. import EmendatorError
 
@@ -15,26 +12,6 @@ def encoding(data: bytes) -> str:
         return tokenize.detect_encoding(io.BytesIO(data).readline)[0]
     except SyntaxError as exc:
         raise EmendatorError(f"Invalid Python encoding: {exc.msg}") from exc
-
-
-def ruff_rules(path: Path) -> str:
-    for folder in path.resolve().parents:
-        for name in (".ruff.toml", "ruff.toml", "pyproject.toml"):
-            config = folder / name
-            if not config.is_file():
-                continue
-            with config.open("rb") as stream:
-                settings = tomllib.load(stream)
-            if name == "pyproject.toml":
-                tools = settings.get("tool", {})
-                if not isinstance(tools, dict):
-                    raise EmendatorError(f"Invalid tool table in {config}")
-                settings = tools.get("ruff")
-            if settings is not None:
-                if not isinstance(settings, dict):
-                    raise EmendatorError(f"Invalid Ruff settings in {config}")
-                return "\nProject Ruff settings: " + json.dumps(settings, default=str)
-    return ""
 
 
 def signature(source: str) -> tuple:

@@ -16,7 +16,7 @@ if HAS_GUI:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDropEvent
-    from PySide6.QtWidgets import QApplication, QFileDialog
+    from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
     from emendator.gui.window import MainWindow
 
@@ -52,6 +52,11 @@ class GuiTests(unittest.TestCase):
             )
         )
         self.post = self.enterContext(patch("emendator.ollama._post"))
+        self.confirm = self.enterContext(
+            patch.object(
+                QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel
+            )
+        )
         self.path = Path("price report.v1.py").absolute()
         self.backup = self.path.with_stem("price report.v1_backup")
         self.raw = BEFORE.replace("\n", "\r\n").encode()
@@ -62,6 +67,7 @@ class GuiTests(unittest.TestCase):
         self.app.processEvents()
 
     def close_window(self):
+        self.confirm.return_value = QMessageBox.StandardButton.Discard
         self.window.close()
         self.window.deleteLater()
         self.app.processEvents()
@@ -112,6 +118,7 @@ class GuiTests(unittest.TestCase):
         review.tabs.button(2).click()
         self.assertEqual(review.left.toPlainText(), AFTER)
         review.apply.click()
+        self.confirm.assert_not_called()
         self.assertEqual(self.backup.read_bytes(), self.raw)
         self.assertEqual(self.path.read_bytes(), AFTER.replace("\n", "\r\n").encode())
         self.assertIs(window.pages.currentWidget(), window.input)
@@ -135,6 +142,10 @@ class GuiTests(unittest.TestCase):
             clipboard.return_value.setText.assert_called_once_with(edited)
         self.export("new file")
         self.assertEqual(Path("new file.ts").read_bytes(), edited.encode())
+        self.assertFalse(window.close())
+        self.confirm.assert_called_once()
+        self.assertIs(window.pages.currentWidget(), window.review)
+        self.assertEqual(window.review.proposal.code, edited)
         window.back()
         self.assertEqual(window.editor.toPlainText(), source)
         self.assertFalse(window.editor.isReadOnly())
@@ -199,6 +210,70 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(window.editor.toPlainText(), BEFORE)
         self.post.assert_not_called()
 
+    def test_clear_requires_explicit_discard_and_cancel_keeps_undo(self):
+        window = self.window
+        window.editor.insertPlainText(BEFORE)
+        window.clear.click()
+        self.confirm.assert_called_once()
+        self.assertEqual(
+            self.confirm.call_args.args[-1], QMessageBox.StandardButton.Cancel
+        )
+        self.assertEqual(window.editor.toPlainText(), BEFORE)
+        window.editor.undo()
+        self.assertTrue(window.editor.document().isEmpty())
+        window.editor.redo()
+        self.confirm.return_value = QMessageBox.StandardButton.Discard
+        window.clear.click()
+        self.assertTrue(window.editor.document().isEmpty())
+        self.assertTrue(window.close())
+        self.assertEqual(self.confirm.call_count, 2)
+
+    def test_open_preserves_draft_until_a_readable_file_and_discard(self):
+        window = self.window
+        window.language.setCurrentText("JavaScript")
+        window.editor.insertPlainText("let price = 3;")
+        window.editor.selectAll()
+        window.open_path(Path("missing.py"))
+        self.confirm.assert_not_called()
+        with patch.object(
+            QFileDialog, "getOpenFileName", return_value=(str(self.path), "")
+        ):
+            window.open_button.click()
+            self.confirm.assert_called_once()
+            self.assertIsNone(window.snapshot)
+            self.assertEqual(window.language.currentText(), "JavaScript")
+            self.assertEqual(
+                window.editor.textCursor().selectedText(), "let price = 3;"
+            )
+            self.assertTrue(window.editor.document().isUndoAvailable())
+            self.confirm.return_value = QMessageBox.StandardButton.Discard
+            window.open_button.click()
+        self.assertEqual(window.snapshot.path, self.path)
+        self.assertEqual(window.editor.toPlainText(), BEFORE)
+        self.assertTrue(window.editor.isReadOnly())
+        window.clear.click()
+        self.assertEqual(self.confirm.call_count, 2)
+        self.assertTrue(window.editor.document().isEmpty())
+
+    def test_close_only_cancels_active_refinement_after_discard(self):
+        window = self.window
+        window.open_path(self.path)
+        window.detach.click()
+        window.editor.insertPlainText("# draft\n")
+        self.confirm.assert_not_called()
+        with patch("emendator.gui.worker.Job.start"):
+            window.refine.click()
+        job = window.job
+        self.assertFalse(window.close())
+        self.assertTrue(window.isVisible())
+        self.assertIs(window.job, job)
+        self.assertFalse(job.cancel.is_set())
+        self.assertEqual(window.editor.toPlainText(), "# draft\n" + BEFORE)
+        self.confirm.return_value = QMessageBox.StandardButton.Discard
+        self.assertTrue(window.close())
+        self.assertTrue(job.cancel.is_set())
+        self.assertEqual(self.path.read_bytes(), self.raw)
+
     def test_external_url_or_move_drop_cannot_replace_input(self):
         window = self.window
         window.editor.setPlainText(BEFORE)
@@ -238,7 +313,7 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(window.editor.toPlainText(), BEFORE)
         self.assertIsNone(window.review.proposal)
 
-    def test_drop_single_local_file_and_no_change(self):
+    def drop_file(self):
         window = self.window
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(str(self.path))])
@@ -254,7 +329,29 @@ class GuiTests(unittest.TestCase):
             enter = QDragEnterEvent(QPoint(10, 10), *args)
         QApplication.sendEvent(window, enter)
         self.assertTrue(enter.isAccepted())
-        QApplication.sendEvent(window, QDropEvent(QPointF(10, 10), *args))
+        drop = QDropEvent(QPointF(10, 10), *args)
+        QApplication.sendEvent(window, drop)
+        return drop.isAccepted()
+
+    def test_drop_requires_confirmation_before_replacing_pasted_text(self):
+        window = self.window
+        mime = QMimeData()
+        mime.setText(AFTER)
+        window.editor.insertFromMimeData(mime)
+        self.assertFalse(self.drop_file())
+        self.confirm.assert_called_once()
+        self.assertIsNone(window.snapshot)
+        self.assertEqual(window.editor.toPlainText(), AFTER)
+        self.confirm.return_value = QMessageBox.StandardButton.Discard
+        self.assertTrue(self.drop_file())
+        self.assertEqual(window.snapshot.path, self.path)
+        self.assertEqual(window.editor.toPlainText(), BEFORE)
+        self.post.assert_not_called()
+
+    def test_drop_single_local_file_and_no_change(self):
+        window = self.window
+        self.assertTrue(self.drop_file())
+        self.confirm.assert_not_called()
         self.assertEqual(window.snapshot.path, self.path)
         self.assertTrue(window.editor.isReadOnly())
         self.simulate(PLAN, {"code": BEFORE})

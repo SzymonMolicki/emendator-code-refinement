@@ -60,11 +60,6 @@ def propose(
         return reply
 
     context = {"language": language.name, "source": original.source}
-    if isinstance(original, Snapshot):
-        project = language.project_rules(original.path)
-        if project:
-            context["project_settings"] = project
-
     plan = ask(
         "plan",
         LLAMA,

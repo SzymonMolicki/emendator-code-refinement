@@ -1,6 +1,6 @@
 # Python Rules
 
-Follow PEP 8 and supplied Ruff settings.
+Follow PEP 8 and match the surrounding code style.
 Use descriptive snake_case local variables.
 Preserve numeric semantics, types, exceptions, comments,
 docstrings, imports, module statements, and signatures.
