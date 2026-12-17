@@ -22,9 +22,19 @@ from emendator.tokens import (
 )
 
 SOURCE = "def total(items):\n    x=0\n    for n in items:\n        x+=n\n    return x\n"
-EDIT = SOURCE.replace("x", "result")
-PLAN = {"action": "edit", "instructions": "Rename the accumulator to result."}
-KEEP = {"action": "keep", "instructions": ""}
+EDIT = (
+    SOURCE.replace("x", "result")
+    .replace("for n ", "for item ")
+    .replace("+=n", "+=item")
+)
+PLAN = {
+    "action": "edit",
+    "instructions": [
+        "Rename the accumulator to result.",
+        "Rename the loop variable to item.",
+    ],
+}
+KEEP = {"action": "keep", "instructions": []}
 APPROVE = {"decision": "approve", "feedback": ""}
 REVISE = {"decision": "revise", "feedback": "Use a more descriptive name."}
 
@@ -139,6 +149,12 @@ class CliTests(unittest.TestCase):
             {"action": "write", "instructions": "Simplify the loop."},
             {"action": "edit", "instructions": "  "},
             {"action": "edit", "instructions": None},
+            {"action": "edit", "instructions": []},
+            {"action": "edit", "instructions": ["Rename x."]},
+            {"action": "edit", "instructions": ["Rename x.", "  "]},
+            {"action": "edit", "instructions": ["Rename x.", 3]},
+            {"action": "edit", "instructions": ["One", "Two", "Three"]},
+            {"action": "keep", "instructions": ["Rename x."]},
         ):
             with self.subTest(plan=plan):
                 err = self.invoke_with_backup(plan)
@@ -166,15 +182,158 @@ class CliTests(unittest.TestCase):
             self.assertEqual(
                 len(re.findall(r"# (Planner|Editor|Reviewer)\b", prompt)), 1
             )
-        focus = self.inputs[0]["focus"]
+        focus, loop = self.inputs[0]["changes"]
+        self.assertEqual(loop["line"], 3)
         self.assertEqual(focus["target"], "total")
         self.assertEqual(focus["category"], "rename")
         self.assertEqual(focus["line"], 2)
-        original = {"language": "python", "source": SOURCE, "focus": focus}
+        original = {"language": "python", "source": SOURCE, "changes": [focus, loop]}
         self.assertEqual(
             self.inputs,
             [original, {**original, **PLAN}, {**original, **PLAN, "candidate": EDIT}],
         )
+
+    def test_shipping_examples_require_all_four_edits_and_keep_final_price(self):
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        plan = {
+            "action": "edit",
+            "instructions": [
+                "Merge the guards.",
+                "Negate the test.",
+                "Flatten the loop.",
+                "Remove the final continue.",
+            ],
+        }
+        for extension in ("py", "js", "ts"):
+            with self.subTest(extension=extension):
+                path = Path(f"shipping.{extension}")
+                backup = path.with_stem("shipping_backup")
+                raw = (examples / path).read_bytes()
+                path.write_bytes(raw)
+                source = (examples / path).read_text(encoding="utf-8")
+                if extension == "py":
+                    expected = (
+                        source.replace(
+                            "weight <= 0:\n        return 0\n    if distance",
+                            "weight <= 0 or distance",
+                        )
+                        .replace(
+                            "False if tracking_id is None else True",
+                            "tracking_id is not None",
+                        )
+                        .replace(
+                            "        else:\n            total += weight",
+                            "        total += weight",
+                        )
+                        .replace("total += fee\n        continue", "total += fee")
+                    )
+                else:
+                    expected = (
+                        source.replace(
+                            "weight <= 0) {\n    return 0;\n  }\n  if (distance",
+                            "weight <= 0 || distance",
+                        )
+                        .replace(
+                            "trackingId === null ? false : true", "trackingId !== null"
+                        )
+                        .replace(
+                            "} else {\n      total += weight;\n    }",
+                            "}\n    total += weight;",
+                        )
+                        .replace("total += fee;\n    continue;", "total += fee;")
+                    )
+                for bad in (
+                    expected.replace("base + tax", "base - tax"),
+                    expected.replace("continue", "break"),
+                ):
+                    self.invoke(plan, {"code": bad}, APPROVE, path=path, success=False)
+                    self.assertEqual(self.requests, [LLAMA, QWEN])
+                    self.assertEqual(path.read_bytes(), raw)
+                    self.assertFalse(backup.exists())
+                self.invoke(plan, {"code": expected}, APPROVE, path=path)
+                self.assertEqual(
+                    [c["category"] for c in self.inputs[0]["changes"]],
+                    [
+                        "merge_guards",
+                        "negate_condition",
+                        "flatten_loop",
+                        "remove_continue",
+                    ],
+                )
+                self.assertEqual(path.read_text(), expected)
+                self.assertEqual(backup.read_bytes(), raw)
+
+    def test_file_wide_plan_is_checked_and_committed_once_in_each_language(self):
+        plan = {
+            "action": "edit",
+            "instructions": [
+                "Return the initializer directly.",
+                "Rename x to subtotal.",
+                "Return the original test directly.",
+            ],
+        }
+        python = (
+            "def cost(price):\n    x = price * 2\n    tmp = x + 1\n    return tmp\n"
+            "def ready(flag):\n    return True if flag is None else False\n"
+            "def untouched():\n    return 17\n"
+        )
+        javascript = (
+            "function cost(price) { const x = price * 2; const tmp = x + 1; return tmp; }\n"
+            "function ready(flag) { return flag === 0 ? true : false; }\n"
+            "function untouched() { return 17; }\n"
+        )
+        typescript = javascript.replace("(price)", "(price: number)").replace(
+            "(flag)", "(flag: number)"
+        )
+        for ext, source in [("py", python), ("js", javascript), ("ts", typescript)]:
+            with self.subTest(ext=ext):
+                path = Path(f"multiple changes.{ext}")
+                backup = path.with_stem("multiple changes_backup")
+                raw = source.replace("\n", "\r\n").encode()
+                path.write_bytes(raw)
+                partial = (
+                    source.replace("x", "subtotal")
+                    .replace(
+                        "tmp = subtotal + 1\n    return tmp", "return subtotal + 1"
+                    )
+                    .replace(
+                        "const tmp = subtotal + 1; return tmp;", "return subtotal + 1;"
+                    )
+                )
+                after = partial.replace(
+                    "True if flag is None else False", "flag is None"
+                ).replace("flag === 0 ? true : false", "flag === 0")
+                for unsafe in (
+                    partial,
+                    after.replace("17", "18"),
+                    after.replace("+ 1", "- 1"),
+                    after.replace("return subtotal", "return x"),
+                ):
+                    self.invoke(
+                        plan, {"code": unsafe}, APPROVE, path=path, success=False
+                    )
+                    self.assertEqual(self.requests, [LLAMA, QWEN])
+                    self.assertEqual(path.read_bytes(), raw)
+                    self.assertFalse(backup.exists())
+                self.invoke(plan, {"code": after}, APPROVE, path=path)
+                self.assertEqual(self.requests, [LLAMA, QWEN, LLAMA])
+                self.assertEqual(
+                    [c["target"] for c in self.inputs[0]["changes"]],
+                    ["cost", "cost", "ready"],
+                )
+                self.assertEqual(self.inputs[-1]["candidate"], after)
+                self.assertEqual(path.read_text(), after)
+                self.assertEqual(backup.read_bytes(), raw)
+
+    def test_multiple_changes_must_fit_without_dropping_later_functions(self):
+        source = "".join(
+            f"def f{i}():\n    x = read()\n    return x + 1\n" for i in range(80)
+        )
+        self.path.write_bytes(source.encode())
+        os.environ["EMENDATOR_CONTEXT_SIZE"] = "4096"
+        err = self.invoke_with_backup(context_size=4096)
+        self.assertIn("4096", err)
+        self.http.assert_not_called()
 
     def test_no_supported_change_skips_models_and_writes(self):
         source = b"def area(width, height):\n    return width * height\n"
@@ -223,7 +382,7 @@ class CliTests(unittest.TestCase):
                 path.write_bytes(before.encode())
                 plan = {
                     "action": "edit",
-                    "instructions": "Return the original test directly.",
+                    "instructions": ["Return the original test directly."],
                 }
                 wrong = after.replace("return a", "return b")
                 self.invoke(plan, {"code": wrong}, APPROVE, path=path, success=False)
@@ -231,7 +390,7 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), before.encode())
                 self.assertFalse(path.with_stem("check_backup").exists())
                 self.invoke(plan, {"code": after}, APPROVE, path=path)
-                self.assertEqual(self.inputs[0]["focus"]["target"], "valid")
+                self.assertEqual(self.inputs[0]["changes"][0]["target"], "valid")
                 self.assertEqual(path.read_bytes(), after.encode())
                 self.assertEqual(
                     path.with_stem("check_backup").read_bytes(), before.encode()
@@ -247,7 +406,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.inputs[4]["feedback"], REVISE["feedback"])
         self.assertEqual(self.inputs[4]["candidate"], final)
         self.assertTrue(
-            all(data["focus"] == self.inputs[0]["focus"] for data in self.inputs)
+            all(data["changes"] == self.inputs[0]["changes"] for data in self.inputs)
         )
         self.assertEqual(self.prompts[1], self.prompts[3])
         self.assertEqual(self.prompts[2], self.prompts[4])
@@ -418,7 +577,7 @@ class CliTests(unittest.TestCase):
         )
         self.assertEqual(self.backup.read_bytes(), raw)
         self.assertEqual(self.path.read_bytes(), final.replace("\n", "\r\n").encode())
-        self.assertEqual(self.limits[::2], [256, 256, 256])
+        self.assertEqual(self.limits[::2], [320, 256, 256])
         self.assertTrue(all(item["source"] == original for item in self.inputs))
         self.assertTrue(all("PEP 8" in prompt for prompt in self.prompts))
         self.assertEqual(self.inputs[3]["previous_candidate"], first)
@@ -588,7 +747,7 @@ class CliTests(unittest.TestCase):
         candidate = original.decode("utf-8").replace("minimum_stock", "threshold")
         self.assertIn("threshold=", candidate)
 
-        plan = {"action": "edit", "instructions": "Improve local variable names."}
+        plan = {"action": "edit", "instructions": ["Rename x.", "Rename n."]}
         err = self.invoke(plan, {"code": candidate}, success=False)
         self.assertIn("Edit rejected", err)
         self.assertEqual(self.requests, ["llama3.2:3b", QWEN])
@@ -680,7 +839,8 @@ class CliTests(unittest.TestCase):
                 self.assertFalse(Path("sample_backup.mjs").exists())
         edit = (
             code.replace(" x=0", " result=0")
-            .replace("x+=", "result+=")
+            .replace("const v ", "const item ")
+            .replace("x+=v", "result+=item")
             .replace("return x", "return result")
         )
         self.invoke(PLAN, {"code": edit}, APPROVE, path=path)
@@ -692,13 +852,14 @@ class CliTests(unittest.TestCase):
         path = Path("total price.ts")
         source = "export function total(x: number): number { const price = x; return price; }"
         path.write_text(source)
+        plan = {"action": "edit", "instructions": ["Inline price."]}
         unsafe = source.replace("x: number", "x: string")
-        err = self.invoke(PLAN, {"code": unsafe}, path=path, success=False)
+        err = self.invoke(plan, {"code": unsafe}, path=path, success=False)
         self.assertEqual(self.steps(err)[-1], ("edit 1", "check failed"))
         self.assertEqual(path.read_text(), source)
         self.assertFalse(Path("total price_backup.ts").exists())
         edit = source.replace("const price = x; return price;", "return x;")
-        out = self.invoke(PLAN, {"code": edit}, APPROVE, path=path)
+        out = self.invoke(plan, {"code": edit}, APPROVE, path=path)
         self.assertEqual(self.inputs[0]["language"], "typescript")
         self.assertIn("TypeScript Rules", self.prompts[1])
         self.assertEqual(self.steps(out)[-1], ("review 1", "approve"))
@@ -767,15 +928,21 @@ class CliTests(unittest.TestCase):
         )
         self.assertIn("60 tok/s", out)
         self.assertIn("Total: 4.0 s (partial)  Loading: -", out)
-        self.assertIn("- edit 1: lines added: 3, removed: 3\n", out)
-        self.assertIn("- edit 2: lines added: 3, removed: 3\n", out)
-        self.assertNotIn(PLAN["instructions"], out)
+        self.assertIn("- edit 1: lines added: 4, removed: 4\n", out)
+        self.assertIn("- edit 2: lines added: 4, removed: 4\n", out)
+        self.assertNotIn(PLAN["instructions"][0], out)
         self.assertNotIn(REVISE["feedback"], out)
 
     def test_model_text_stays_private_on_success_and_failure(self):
         header = "# private-source-marker\n"
         self.path.write_bytes((header + SOURCE).encode())
-        plan = {**PLAN, "instructions": f"Preserve {header}\x1b[31mprivate-plan-marker"}
+        plan = {
+            **PLAN,
+            "instructions": [
+                f"Preserve {header}\x1b[31mprivate-plan-marker",
+                "Rename n.",
+            ],
+        }
         feedback = f"Keep {header}private-feedback-marker"
         for decision in ("reject", "approve"):
             with self.subTest(decision=decision):
@@ -784,7 +951,7 @@ class CliTests(unittest.TestCase):
                     plan, {"code": header + EDIT}, review, success=decision == "approve"
                 )
                 self.assertEqual(self.steps(output)[-1], ("review 1", decision))
-                self.assertIn("lines added: 3, removed: 3", output)
+                self.assertIn("lines added: 4, removed: 4", output)
                 self.assertNotIn("private-", output)
                 self.assertNotIn("\x1b", output)
                 self.assertEqual(self.inputs[1]["instructions"], plan["instructions"])

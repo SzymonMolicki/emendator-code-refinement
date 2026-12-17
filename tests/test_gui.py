@@ -22,7 +22,7 @@ if HAS_GUI:
 
 BEFORE = "def fee(price):\n    n = price / 2\n    return n + 1\n"
 AFTER = "def fee(price):\n    cost = price / 2\n    return cost + 1\n"
-PLAN = {"action": "edit", "instructions": "Rename n to cost."}
+PLAN = {"action": "edit", "instructions": ["Rename n to cost."]}
 APPROVE = {"decision": "approve", "feedback": ""}
 
 
@@ -351,7 +351,7 @@ class GuiTests(unittest.TestCase):
     def test_keep_leaves_the_pasted_input_available_without_a_preview(self):
         window = self.window
         window.editor.insertPlainText(BEFORE)
-        self.simulate({"action": "keep", "instructions": ""})
+        self.simulate({"action": "keep", "instructions": []})
         self.assertEqual(self.post.call_count, 1)
         self.assertIn("No changes", window.message.text())
         self.assertIs(window.pages.currentWidget(), window.input)

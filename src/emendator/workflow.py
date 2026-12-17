@@ -66,7 +66,7 @@ def propose(
     context = {
         "language": language.name,
         "source": original.source,
-        "focus": focus.describe(),
+        "changes": focus.describe(),
     }
     plan = ask(
         "plan",
@@ -75,14 +75,21 @@ def propose(
         context,
         {
             "action": {"type": "string", "enum": ["keep", "edit"]},
-            "instructions": DIRECTIVE,
+            "instructions": {
+                "type": "array",
+                "items": DIRECTIVE,
+                "maxItems": len(focus.changes),
+            },
         },
     )
+    directives = plan["instructions"]
     if plan["action"] == "keep":
+        if directives:
+            raise EmendatorError("Llama returned conflicting plan instructions.")
         diagnostics.mark("keep")
         return None
-    if not plan["instructions"].strip():
-        raise EmendatorError("Llama returned an empty plan.")
+    if len(directives) != len(focus.changes) or not all(d.strip() for d in directives):
+        raise EmendatorError("Llama must give one instruction per planned change.")
     diagnostics.mark("ok")
 
     assignment = {**context, **plan}
@@ -112,7 +119,7 @@ def propose(
             )
         if not focus.accepts(candidate):
             raise EmendatorError(
-                f"Edit rejected. The change does not match the planned {focus.category}."
+                "Edit rejected. The file does not match the complete plan."
             )
         diagnostics.mark("check passed")
 

@@ -40,7 +40,7 @@ class PreviewTests(unittest.TestCase):
         )
         self.post = self.enterContext(patch("emendator.ollama._post"))
         self.post.side_effect = [
-            reply(action="edit", instructions="Rename the local variable."),
+            reply(action="edit", instructions=["Rename the local variable."]),
             reply(code=AFTER),
             reply(decision="approve", feedback=""),
         ]
@@ -60,6 +60,23 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(result.apply(), backup)
         self.assertEqual(backup.read_bytes(), raw)
         self.assertEqual(path.read_bytes(), result.raw)
+
+    def test_two_functions_share_a_single_read_only_preview(self):
+        before = (
+            BEFORE + "def check(value):\n    return True if value is None else False\n"
+        )
+        after = AFTER + "def check(value):\n    return value is None\n"
+        original = Source.from_text(before, PYTHON)
+        self.post.side_effect = [
+            reply(action="edit", instructions=["Rename n.", "Simplify the condition."]),
+            reply(code=after),
+            reply(decision="approve", feedback=""),
+        ]
+        result = propose(original, PYTHON, Diagnostics())
+        self.assertEqual(result.original.source, before)
+        self.assertEqual(result.code, after)
+        self.assertEqual(self.post.call_count, 3)
+        self.assertEqual(list(Path.cwd().iterdir()), [])
 
     def test_preview_ignores_invalid_project_configuration(self):
         path = Path("bill.py")

@@ -1,10 +1,11 @@
 """Check focused JavaScript and TypeScript changes with their own grammars."""
 
 from collections import Counter
+from dataclasses import dataclass
 
 from tree_sitter import Language, Node, Parser
 
-from .focus import Focus, rename_constraint, unclear
+from .focus import Change, Focus, rename_constraint, unclear
 from .javascript import FUNCTIONS, _walk
 
 COMPLEX_BINDINGS = FUNCTIONS | {
@@ -18,15 +19,16 @@ COMPLEX_BINDINGS = FUNCTIONS | {
 }
 
 
-def _shape(node: Node, rename=None):
+def _shape(node: Node, replacements=None):
     if not node.children:
-        value = node.text
-        if rename and node.type == "identifier":
-            scope, old, new = rename
-            if scope.start_byte <= node.start_byte < scope.end_byte and value == old:
-                value = new
-        return node.type, value
-    return node.type, tuple(_shape(n, rename) for n in node.children if n.type != ";")
+        return node.type, (
+            replacements.get(node, node.text) if replacements else node.text
+        )
+    return node.type, tuple(
+        _shape(n, replacements)
+        for n in node.children
+        if n.type != ";" or node.type == "for_statement"
+    )
 
 
 def _boolean(node):
@@ -63,6 +65,96 @@ def _returned(node):
     return None
 
 
+def _negated(condition):
+    if not condition:
+        return None
+    if condition.type in {"identifier", "member_expression", "call_expression"}:
+        return b"!" + condition.text
+    if condition.type == "binary_expression":
+        op = condition.child_by_field_name("operator")
+        inverse = {b"===": b"!==", b"!==": b"===", b"==": b"!=", b"!=": b"=="}
+        if op and op.text in inverse:
+            start = op.start_byte - condition.start_byte
+            return (
+                condition.text[:start]
+                + inverse[op.text]
+                + condition.text[start + len(op.text) :]
+            )
+        # A relational comparison and its apparent opposite can both fail for NaN.
+        if _boolean(condition):
+            return b"!(" + condition.text + b")"
+    return None
+
+
+def _merged_guards(first, second):
+    tests = []
+    literal = None
+    for guard in (first, second):
+        if (
+            not guard
+            or guard.type != "if_statement"
+            or guard.child_by_field_name("alternative")
+        ):
+            return None
+        condition = _single(guard.child_by_field_name("condition"))
+        result = _returned(_single(guard.child_by_field_name("consequence")))
+        if not result or result.type not in {
+            "string",
+            "number",
+            "null",
+            "true",
+            "false",
+        }:
+            return None
+        if not condition or not (
+            _boolean(condition) or condition.type in {"identifier", "call_expression"}
+        ):
+            return None
+        if literal is not None and result.text != literal:
+            return None
+        literal = result.text
+        tests.append(condition.text)
+    return b"if (%s || %s) { return %s; }" % (*tests, literal)
+
+
+def _loop_edits(loop):
+    body = loop.child_by_field_name("body")
+    if not body or body.type != "statement_block":
+        return
+    statements = [s for s in body.named_children if s.type != "comment"]
+    for stmt in statements:
+        if stmt.type != "if_statement" or _functions(stmt):
+            continue
+        then = stmt.child_by_field_name("consequence")
+        jump = _single(then)
+        other = _single(stmt.child_by_field_name("alternative"))
+        # Do not lift block-scoped declarations or move nested function edits.
+        if (
+            jump
+            and jump.type == "continue_statement"
+            and not jump.named_child_count
+            and other
+            and other.type == "expression_statement"
+        ):
+            # Preserve the statement boundary even if the next line starts with '('.
+            expression = other.text if other.text.endswith(b";") else other.text + b";"
+            yield (
+                stmt,
+                "flatten_loop",
+                "Keep the conditional continue. Remove its else and move the expression after the if inside the loop.",
+                stmt.text[: then.end_byte - stmt.start_byte] + b"\n" + expression,
+            )
+    if len(statements) > 1:
+        last = statements[-1]
+        if last.type == "continue_statement" and not last.named_child_count:
+            yield (
+                last,
+                "remove_continue",
+                "Remove only the unconditional continue at the very end of this loop.",
+                b"",
+            )
+
+
 def _locals(fn, body):
     nodes = list(_walk(body))
     if any(
@@ -95,37 +187,92 @@ def _identifiers(node):
     return {n.text for n in _walk(node) if n.type == "identifier"}
 
 
-def _rename(parser, root, fn, body, target, binding):
-    old = binding.text
-    used = _identifiers(fn)
-    if binding.parent.type == "for_in_statement":
-        body = binding.parent
-    # Match the binding by its position in the syntax tree, independent of spacing.
-    index = next(i for i, n in enumerate(_walk(root)) if n == binding)
+def _functions(root):
+    return [n for n in _walk(root) if n.type in FUNCTIONS]
 
-    def accepts(code):
-        candidate = parser.parse(code.encode()).root_node
-        renamed = next((n for i, n in enumerate(_walk(candidate)) if i == index), None)
-        if not renamed or renamed.type != "identifier":
-            return False
-        new = renamed.text
-        if (
-            new in used
-            or new in {b"eval", b"arguments", b"await", b"yield"}
-            or b"\\" in new
-            or len(new.decode()) < 2
-            or unclear(new.decode())
-        ):
-            return False
-        return _shape(candidate) == _shape(root, (body, old, new))
 
-    return Focus(
-        "rename",
-        target,
-        binding.start_point.row + 1,
-        rename_constraint(old.decode()),
-        accepts,
-    )
+@dataclass(frozen=True)
+class _Patch:
+    start: int
+    end: int
+    function: int
+    guard: int
+    replacement: bytes
+    with_else: bytes | None = None
+
+
+def _reference(parser, raw, patches, functions):
+    """Compose original byte ranges once, allowing either verified guard spelling."""
+    chunks = []
+    offset = 0
+    for patch in patches:
+        replacement = patch.replacement
+        if patch.with_else is not None:
+            if patch.function >= len(functions):
+                return None
+            body = functions[patch.function].child_by_field_name("body")
+            if not body:
+                return None
+            guards = [n for n in body.named_children if n.type == "if_statement"]
+            if patch.guard >= len(guards):
+                return None
+            if guards[patch.guard].child_by_field_name("alternative"):
+                replacement = patch.with_else
+        chunks.extend((raw[offset : patch.start], replacement))
+        offset = patch.end
+    chunks.append(raw[offset:])
+    return parser.parse(b"".join(chunks)).root_node
+
+
+def _accepts(parser, raw, patches, renames, code):
+    candidate = parser.parse(code.encode()).root_node
+    if candidate.has_error:
+        return False
+    functions = _functions(candidate)
+    reference = _reference(parser, raw, patches, functions)
+    if reference is None or reference.has_error:
+        return False
+
+    expected = _functions(reference)
+    replacements = {}
+    for index, (selected, reserved) in renames.items():
+        if index >= min(len(expected), len(functions)):
+            return False
+        fn = expected[index]
+        body = fn.child_by_field_name("body")
+        target = functions[index].child_by_field_name("body")
+        if not body or not target:
+            return False
+        bindings = _locals(fn, body)
+        scopes = {}
+        for old in selected:
+            binding = bindings.get(old)
+            if binding is None:
+                return False
+            parent = binding.parent
+            scopes[old] = parent if parent.type == "for_in_statement" else body
+        mapping = {}
+        for before, after in zip(_walk(body), _walk(target)):
+            if before.type != "identifier" or before.text not in scopes:
+                continue
+            scope = scopes[before.text]
+            if not scope.start_byte <= before.start_byte < scope.end_byte:
+                continue
+            new = after.text
+            if (
+                after.type != "identifier"
+                or new in reserved
+                or new in {b"eval", b"arguments", b"await", b"yield"}
+                or b"\\" in new
+                or len(new.decode()) < 2
+                or unclear(new.decode())
+                or mapping.setdefault(before.text, new) != new
+            ):
+                return False
+            replacements[before] = new
+        if mapping.keys() != selected or len(set(mapping.values())) != len(selected):
+            return False
+    return _shape(candidate) == _shape(reference, replacements)
 
 
 def _combined_guard(condition, inner, other):
@@ -149,10 +296,10 @@ def focus(source: str, grammar: Language) -> Focus | None:
     parser = Parser(grammar)
     raw = source.encode()
     root = parser.parse(raw).root_node
-    rename = None
-    for fn in _walk(root):
-        if fn.type not in FUNCTIONS:
-            continue
+    changes = []
+    patches = []
+    renames = {}
+    for index, fn in enumerate(_functions(root)):
         body = fn.child_by_field_name("body")
         name = fn.child_by_field_name("name") or fn.parent.child_by_field_name("name")
         if not name or not body or body.type != "statement_block":
@@ -162,24 +309,55 @@ def focus(source: str, grammar: Language) -> Focus | None:
         uses = Counter(n.text for n in _walk(body) if n.type == "identifier")
 
         def change(category, constraint, last, *replacements):
-            expected = []
-            for replacement in replacements:
-                reference = raw[: stmt.start_byte] + replacement + raw[last.end_byte :]
-                parsed = parser.parse(reference).root_node
-                if not parsed.has_error:
-                    expected.append(_shape(parsed))
-            return Focus(
-                category,
-                target,
-                stmt.start_point.row + 1,
-                constraint,
-                lambda code: _shape(parser.parse(code.encode()).root_node) in expected,
+            changes.append(
+                Change(category, target, stmt.start_point.row + 1, constraint)
+            )
+            patches.append(
+                _Patch(stmt.start_byte, last.end_byte, index, guards - 1, *replacements)
             )
 
+        guards = 0
         statements = body.named_children
         for i, stmt in enumerate(statements):
+            if (
+                patches
+                and patches[-1].function == index
+                and stmt.start_byte < patches[-1].end
+            ):
+                continue
             following = statements[i + 1] if i + 1 < len(statements) else None
+            if stmt.type in {
+                "for_statement",
+                "for_in_statement",
+                "while_statement",
+                "do_statement",
+            }:
+                for node, category, constraint, replacement in _loop_edits(stmt):
+                    changes.append(
+                        Change(category, target, node.start_point.row + 1, constraint)
+                    )
+                    patches.append(
+                        _Patch(node.start_byte, node.end_byte, index, -1, replacement)
+                    )
+                continue
             if stmt.type == "if_statement":
+                guards += 1
+                # A nested function gets its own edits. Keep byte ranges disjoint.
+                if _functions(stmt) or (
+                    following
+                    and following.type == "return_statement"
+                    and _functions(following)
+                ):
+                    continue
+                merged = _merged_guards(stmt, following)
+                if merged and not _functions(following):
+                    change(
+                        "merge_guards",
+                        "Join both adjacent if tests with || in order. Keep one return in braces.",
+                        following,
+                        merged,
+                    )
+                    continue
                 condition = _single(stmt.child_by_field_name("condition"))
                 then = stmt.child_by_field_name("consequence")
                 alt = stmt.child_by_field_name("alternative")
@@ -187,38 +365,69 @@ def focus(source: str, grammar: Language) -> Focus | None:
                 inner = _single(then)
                 combined = _combined_guard(condition, inner, other)
                 if combined:
-                    return change(
+                    change(
                         "reduce_nesting",
                         "Combine the conditions with && in order. Keep one fallback return.",
                         stmt if alt else following,
                         *combined,
                     )
+                    continue
                 yes, no = _returned(inner), _returned(other)
                 if not (condition and yes and no):
                     continue
+                if yes.type == "false" and no.type == "true":
+                    negated = _negated(condition)
+                    if negated:
+                        change(
+                            "negate_condition",
+                            "Replace the false/true branches with return "
+                            + negated.decode()
+                            + ";",
+                            stmt if alt else following,
+                            b"return " + negated + b";",
+                        )
+                        guards -= 1
+                        continue
                 if _boolean(condition) and yes.type == "true" and no.type == "false":
-                    return change(
+                    change(
                         "simplify_condition",
                         "Return the exact boolean test directly.",
                         stmt if alt else following,
                         b"return " + condition.text + b";",
                     )
+                    guards -= 1
+                    continue
                 if alt:
-                    return change(
+                    change(
                         "reduce_nesting",
                         "Remove the else after return and dedent its return.",
                         stmt,
                         raw[stmt.start_byte : then.end_byte] + b"\n" + other.text,
                     )
             value = _returned(stmt)
-            if value and value.type == "ternary_expression":
+            if value and value.type == "ternary_expression" and not _functions(value):
                 test = value.child_by_field_name("condition")
+                if (
+                    value.child_by_field_name("consequence").type == "false"
+                    and value.child_by_field_name("alternative").type == "true"
+                ):
+                    negated = _negated(test)
+                    if negated:
+                        change(
+                            "negate_condition",
+                            "Replace the false/true ternary with return "
+                            + negated.decode()
+                            + ";",
+                            stmt,
+                            b"return " + negated + b";",
+                        )
+                        continue
                 if (
                     _boolean(test)
                     and value.child_by_field_name("consequence").type == "true"
                     and value.child_by_field_name("alternative").type == "false"
                 ):
-                    return change(
+                    change(
                         "simplify_expression",
                         "Replace the ternary with its boolean test.",
                         stmt,
@@ -241,15 +450,29 @@ def focus(source: str, grammar: Language) -> Focus | None:
                     and bindings.get(result.text)
                     == declarator.child_by_field_name("name")
                 ):
-                    return change(
+                    change(
                         "remove_redundancy",
                         f"Remove '{result.text.decode()}' and return its exact initializer directly, once.",
                         following,
                         b"return " + expr.text + b";",
                     )
-        if rename is None:
+                    bindings.pop(result.text)
+        selected = {key for key in bindings if unclear(key.decode()) and uses[key] > 1}
+        if selected:
+            renames[index] = selected, _identifiers(fn)
             for key, binding in bindings.items():
-                if unclear(key.decode()) and uses[key] > 1:
-                    rename = fn, body, target, binding
-                    break
-    return _rename(parser, root, *rename) if rename else None
+                if key in selected:
+                    changes.append(
+                        Change(
+                            "rename",
+                            target,
+                            binding.start_point.row + 1,
+                            rename_constraint(key.decode()),
+                        )
+                    )
+    if not changes:
+        return None
+    patches.sort(key=lambda patch: patch.start)
+    return Focus(
+        tuple(changes), lambda code: _accepts(parser, raw, patches, renames, code)
+    )

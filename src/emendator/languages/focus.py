@@ -1,16 +1,15 @@
-"""A bounded edit to propose to Llama and verify against the complete file."""
+"""File-wide edit constraints and their joint structural validator."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
-class Focus:
+class Change:
     category: str
     target: str
     line: int
     constraint: str
-    accepts: Callable[[str], bool]
 
     def describe(self) -> dict:
         return {
@@ -19,6 +18,15 @@ class Focus:
             "line": self.line,
             "constraint": self.constraint,
         }
+
+
+@dataclass(frozen=True)
+class Focus:
+    changes: tuple[Change, ...]
+    accepts: Callable[[str], bool]
+
+    def describe(self) -> list[dict]:
+        return [change.describe() for change in self.changes]
 
 
 def unclear(name: str) -> bool:

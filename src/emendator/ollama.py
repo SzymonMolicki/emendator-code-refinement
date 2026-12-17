@@ -114,6 +114,7 @@ def chat(
         system,
         user,
         source=data["source"] if code else None,
+        changes=len(data["changes"]) if code or step == "plan" else 1,
     )
     schema = {
         "type": "object",
@@ -166,10 +167,17 @@ def chat(
         raise EmendatorError(f"Unexpected response fields from {model}.")
     for key, spec in fields.items():
         value = content[key]
-        if (
-            not isinstance(value, str)
-            or ("enum" in spec and value not in spec["enum"])
-            or ("maxLength" in spec and len(value) > spec["maxLength"])
+        if spec["type"] == "array":
+            if not isinstance(value, list) or len(value) > spec["maxItems"]:
+                raise EmendatorError(f"Invalid {key} from {model}.")
+            values, spec = value, spec["items"]
+        else:
+            values = [value]
+        if any(
+            not isinstance(item, str)
+            or ("enum" in spec and item not in spec["enum"])
+            or ("maxLength" in spec and len(item) > spec["maxLength"])
+            for item in values
         ):
             raise EmendatorError(f"Invalid {key} from {model}.")
     return content
