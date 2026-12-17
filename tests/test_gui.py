@@ -20,9 +20,9 @@ if HAS_GUI:
 
     from emendator.gui.window import MainWindow
 
-BEFORE = "def fee(price):\n    n = price / 2\n    return n\n"
-AFTER = "def fee(price):\n    cost = price / 2\n    return cost\n"
-PLAN = {"instructions": "Rename n to cost."}
+BEFORE = "def fee(price):\n    n = price / 2\n    return n + 1\n"
+AFTER = "def fee(price):\n    cost = price / 2\n    return cost + 1\n"
+PLAN = {"action": "edit", "instructions": "Rename n to cost."}
 APPROVE = {"decision": "approve", "feedback": ""}
 
 
@@ -127,7 +127,7 @@ class GuiTests(unittest.TestCase):
 
     def test_paste_language_clipboard_export_and_back(self):
         window = self.window
-        source = "function fee(x: number) { const n = x; return n; }"
+        source = "function fee(x: number) { const n = x; return n + 1; }"
         edited = source.replace("n =", "cost =").replace("return n", "return cost")
         window.language.setCurrentText("TypeScript")
         with patch.object(QApplication, "clipboard") as clipboard:
@@ -348,6 +348,17 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(window.editor.toPlainText(), BEFORE)
         self.post.assert_not_called()
 
+    def test_keep_leaves_the_pasted_input_available_without_a_preview(self):
+        window = self.window
+        window.editor.insertPlainText(BEFORE)
+        self.simulate({"action": "keep", "instructions": ""})
+        self.assertEqual(self.post.call_count, 1)
+        self.assertIn("No changes", window.message.text())
+        self.assertIs(window.pages.currentWidget(), window.input)
+        self.assertIsNone(window.review.proposal)
+        self.assertEqual(window.editor.toPlainText(), BEFORE)
+        self.assertFalse(window.editor.isReadOnly())
+
     def test_drop_single_local_file_and_no_change(self):
         window = self.window
         self.assertTrue(self.drop_file())
@@ -401,7 +412,7 @@ class GuiTests(unittest.TestCase):
     def test_split_navigation_and_unicode_highlights(self):
         window = self.window
         gap = "# context\n" * 100
-        source = 'def f():\n    x = "💡"\n' + gap + "    return x\n"
+        source = 'def f():\n    x = "💡"\n' + gap + "    return x * 2\n"
         edited = source.replace("x =", "light =").replace("return x", "return light")
         window.editor.setPlainText(source)
         self.simulate(PLAN, {"code": edited}, APPROVE)

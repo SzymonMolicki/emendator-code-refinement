@@ -363,7 +363,7 @@ class MainWindow(QMainWindow):
         if isinstance(result, str):
             self.notify(result, error=True)
         elif result is None:
-            self.notify("No changes needed.")
+            self.notify("No changes proposed.")
         else:
             self.pages.setCurrentWidget(self.review)
             language = LANGUAGES[self.language.currentData()]

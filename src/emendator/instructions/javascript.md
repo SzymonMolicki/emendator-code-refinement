@@ -1,12 +1,7 @@
 # JavaScript Rules
 
-Use descriptive camelCase local variables.
-Remove redundant assignments when safe.
-Preserve for...of loops, parameter property accesses,
-coercion, evaluation order, async behavior, comments,
-imports, exports, object keys, and declarations.
-
-Check var usage, equality, nullish values, promises,
-closures, this binding, mutation, errors, unsafe HTML,
-dynamic execution, timer cleanup, JSON validation,
-numeric precision, and runtime compatibility.
+Use descriptive camelCase local names. Keep object keys, property accesses,
+exports, declaration kinds, closure bindings and this intact.
+Preserve coercion, equality, falsy and nullish behavior and async ordering.
+Keep iteration protocols and operators exactly as written. Do not replace
+for...of loops with array methods.

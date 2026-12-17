@@ -1,7 +1,7 @@
 # Emendator
 
-Emendator refactors one file at a time using local Ollama models. Llama plans
-and reviews the changes. Qwen simplifies functions and improves variable names.
+Emendator refactors one function at a time using local Ollama models. Llama plans
+and reviews the change. Qwen returns a complete replacement for the source file.
 The CLI applies approved changes immediately. The optional [desktop app](#desktop-app)
 lets you review the differences first.
 
@@ -9,6 +9,30 @@ Emendator supports [Python](src/emendator/instructions/python.md) (`.py`),
 [JavaScript](src/emendator/instructions/javascript.md) (`.js`, `.mjs`) and
 [TypeScript](src/emendator/instructions/typescript.md) (`.ts`) files. Each
 request must fit the selected model's token budget, including the reply.
+
+## How changes are approved
+
+Emendator first checks the source locally. It looks for a specific change it
+can verify, such as returning a temporary variable's initializer directly,
+removing an unnecessary `else` after a return, simplifying a boolean expression
+or renaming an unclear local. It prioritizes simplifications over renames.
+If it finds no supported change, it leaves the file alone without contacting
+Ollama. This does not mean the file has no other opportunities for improvement.
+
+Llama receives the original source, the function, line, category and scope
+of the proposed change. It chooses `keep` or `edit`. With `keep`, the run
+ends after one request. The source and any existing backup stay untouched.
+With `edit`, Qwen follows Llama's instructions and returns the complete file.
+An identical result also ends the run without writing.
+
+Before review, Emendator checks the whole candidate against the expected
+syntax tree for that change. For example, a rename must update all references
+without changing a calculation. Llama reviews each candidate that passes
+and can ask for one revision. Qwen receives the previous candidate and feedback, and Llama
+checks the revision against that feedback. The run stops without saving if
+Qwen repeats its proposal, Llama requests another revision or a JSON key
+appears twice in the same object from Ollama or a model. Only an explicit
+`approve` allows a changed file to be applied.
 
 ## Requirements
 
@@ -44,9 +68,10 @@ environment to install this dependency. No tokenizer download is needed at
 runtime.
 
 The budget includes the full instructions, source, chat template allowance
-and response. A revision also needs space for the previous candidate and
-feedback. If a step would exceed the budget, the CLI reports the estimated
-requirement and configured limit without saving changes.
+and response. Both the revision and the final review include the first
+review's feedback. The revision also includes the previous candidate.
+If a step would exceed the budget, the CLI reports the estimated requirement
+and configured limit without saving changes.
 A separate 1 MiB read limit protects against accidentally selecting a huge file.
 
 ## Windows (PowerShell)
@@ -164,9 +189,9 @@ Total: 7.5 s  Loading: 3.9 s
 - **Speed** measures output tokens per second during generation. **Read** and
   **Write** count input and output tokens. **Context** is their combined share
   of the configured context window.
-- **Result** shows the planning outcome (`ok`), local edit outcome
-  (`no change`, `check passed`, `check failed`) or Llama's review decision
-  (`approve`, `revise`, `reject`). A failed request or malformed response shows
+- **Result** shows `keep` when planning ends the run or `ok` when editing can
+  begin. Edits show `no change`, `check passed` or `check failed`. Reviews show
+  `approve`, `revise` or `reject`. A failed request or malformed response shows
   `failed`. A local budget check that blocks a request adds no row.
 
 Line counts compare each candidate with the original. Diagnostics omit source
@@ -180,3 +205,16 @@ The tests simulate Ollama. Install the `gui` extra to include the desktop
 tests, which use Qt's offscreen platform. With the environment activated, run
 `python -m unittest discover -s tests -v`. In PowerShell you can also run
 `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` directly.
+
+### Compare local models
+
+With the same environment and Ollama running, use
+`python tools/evaluate_models.py` from the project root. This optional check
+uses 30 fixed examples across the three languages, including nine controls
+that should stay unchanged. It never writes or runs generated code.
+
+`matched` means the output matches a reference syntax tree. `other` includes
+valid alternative names outside the reference list. `missed` means there
+was no proposal for an expected edit. `blocked` means the run stopped during
+validation or review. Compare results with the same model versions and context
+size. This small sample does not establish semantic equivalence.

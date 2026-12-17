@@ -15,7 +15,7 @@ from emendator.gui.diff import Diff
 from emendator.languages import PYTHON
 from emendator.workflow import propose
 
-BEFORE = "def fee(price):\n    n = price / 2\n    return n\n"
+BEFORE = "def fee(price):\n    n = price / 2\n    return n + 1\n"
 AFTER = BEFORE.replace("n =", "cost =").replace("return n", "return cost")
 
 
@@ -40,7 +40,7 @@ class PreviewTests(unittest.TestCase):
         )
         self.post = self.enterContext(patch("emendator.ollama._post"))
         self.post.side_effect = [
-            reply(instructions="Rename the local variable."),
+            reply(action="edit", instructions="Rename the local variable."),
             reply(code=AFTER),
             reply(decision="approve", feedback=""),
         ]

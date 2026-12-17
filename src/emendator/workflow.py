@@ -8,7 +8,7 @@ from threading import Event
 from . import EmendatorError
 from .diagnostics import Diagnostics
 from .files import Snapshot, Source
-from .languages import Language, for_path
+from .languages import Language, for_path, instruction
 from .ollama import chat, load_settings
 from .tokens import LLAMA, QWEN
 
@@ -49,7 +49,11 @@ def propose(
     """Prepare a reviewed replacement without writing any files."""
     signature = language.signature(original.source)
     settings = load_settings()
+    focus = language.focus(original.source)
+    if focus is None:
+        return None
     rules = language.instructions()
+    tasks = {role: instruction(role) for role in ("planner", "editor", "reviewer")}
 
     def ask(*args, **kwargs) -> dict:
         if cancel is not None and cancel.is_set():
@@ -59,17 +63,24 @@ def propose(
             raise CancelledError
         return reply
 
-    context = {"language": language.name, "source": original.source}
+    context = {
+        "language": language.name,
+        "source": original.source,
+        "focus": focus.describe(),
+    }
     plan = ask(
         "plan",
         LLAMA,
-        "You direct Qwen. Write one short English instruction, without examples. "
-        "First identify unclear local variables and propose better names. "
-        "If names are already clear, look for redundant work inside functions. "
-        "If no safe improvement exists, say 'Keep unchanged'.",
+        tasks["planner"],
         context,
-        {"instructions": DIRECTIVE},
+        {
+            "action": {"type": "string", "enum": ["keep", "edit"]},
+            "instructions": DIRECTIVE,
+        },
     )
+    if plan["action"] == "keep":
+        diagnostics.mark("keep")
+        return None
     if not plan["instructions"].strip():
         raise EmendatorError("Llama returned an empty plan.")
     diagnostics.mark("ok")
@@ -79,9 +90,7 @@ def propose(
         edit = ask(
             f"edit {attempt + 1}",
             QWEN,
-            "Apply Llama's instructions and any review feedback to the source. "
-            "Return the entire file in the code field, without Markdown or explanation. "
-            "If a change is unsafe, keep the original code.",
+            tasks["editor"],
             assignment,
             {"code": TEXT},
             code=True,
@@ -95,20 +104,26 @@ def propose(
             diagnostics.mark("no change")
             return None
         diagnostics.record_changes(original.source, candidate)
+        if candidate == assignment.get("previous_candidate"):
+            raise EmendatorError("Qwen repeated the previous candidate after revision.")
         if language.signature(candidate) != signature:
             raise EmendatorError(
                 "Edit rejected. Check signatures, parameter use, missing code or comments."
             )
+        if not focus.accepts(candidate):
+            raise EmendatorError(
+                f"Edit rejected. The change does not match the planned {focus.category}."
+            )
         diagnostics.mark("check passed")
 
+        review_input = {**context, **plan, "candidate": candidate}
+        if attempt:
+            review_input["feedback"] = assignment["feedback"]
         review = ask(
             f"review {attempt + 1}",
             LLAMA,
-            "Review Qwen's candidate against the original source and instructions. "
-            "Approve a complete, safe improvement. Request revision for a fixable "
-            "problem and give specific feedback. Reject unsafe edits. Use decision "
-            "approve, revise or reject. Give at most one short sentence of English feedback.",
-            {**context, **plan, "candidate": candidate},
+            tasks["reviewer"],
+            review_input,
             {
                 "decision": {"type": "string", "enum": ["approve", "revise", "reject"]},
                 "feedback": DIRECTIVE,

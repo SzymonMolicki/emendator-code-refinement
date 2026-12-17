@@ -25,7 +25,8 @@ class TokenTests(unittest.TestCase):
         system = "Apply all language rules."
         source = 'label = "café"\n' * 300
         user = json.dumps(
-            {"source": source, "instructions": "Keep unchanged."}, ensure_ascii=False
+            {"source": source, "action": "edit", "instructions": "Rename label."},
+            ensure_ascii=False,
         )
         replacement = json.dumps({"code": source}, ensure_ascii=False)
         prompt = count_tokens(QWEN, system) + count_tokens(QWEN, user)
